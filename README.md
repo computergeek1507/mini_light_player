@@ -131,7 +131,7 @@ A schedule for every day, from 12:00 AM to 12:00 AM, runs all the time and does 
 
 ## Web interface
 
-- **Files** — takes `.fseq`, `.mp3`, `.wav`, `.flac` and `xlights_networks.xml`. Uploads go into `sequences/` and `music/` in the show folder, or over an existing file of the same name. Files copied in some other way show up too.
+- **Files** — takes `.fseq`, `.mp3`, `.wav`, `.flac`, `.m4a`, `.mp4` and `xlights_networks.xml`. Uploads go into `sequences/` and `music/` in the show folder, or over an existing file of the same name. Files copied in some other way show up too.
 - **Playlists** — a sequence uses the audio named inside it unless another file is picked.
 - **Schedule** — a playlist repeats from its start time until its end time, and the song playing at the end finishes. Where two overlap, the higher one in the list wins. A window past midnight belongs to the day it starts on.
 - Playing something by hand takes over from the schedule until it ends. **Stop** also holds the running schedule until its window closes, or until **Resume schedule**.
@@ -249,10 +249,12 @@ An end time earlier than the start time is treated as running past midnight.
 ## Known limitations
 
 - Serial output covers DMX, OpenDMX and Renard; other serial types are skipped. So are KiNet and Twinkly.
-- Audio is mp3, wav or flac. There is no video.
+- Audio is mp3, wav, flac, or the AAC sound track of an mp4, m4a or mov file. There is no picture, and other sound in such files (AC-3, Opus, ALAC) does not play.
 - Art-Net broadcast/multicast discovery isn't supported; unicast Art-Net works normally.
 - FPP multisync only sends to the standard multicast group; there's no unicast target list. As a remote it receives both, but does not take FPP commands.
 
 ## License
 
 GPL-3.0 — see [LICENSE](LICENSE).
+
+It has to be the GPL, version 3, as long as it uses [Minimal-Socket](https://github.com/andreacasalino/Minimal-Socket) (GPL 3) and [FAAD2](https://github.com/knik0/faad2) (GPL 2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com. The other libraries have permissive licences.

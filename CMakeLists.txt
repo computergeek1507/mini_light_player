@@ -62,6 +62,10 @@ CPMAddPackage("gh:andreacasalino/Minimal-Socket#v.3.1")
 CPMAddPackage(NAME httplib GITHUB_REPOSITORY yhirose/cpp-httplib GIT_TAG v0.72.0 DOWNLOAD_ONLY YES)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 
+# The AAC decoder for the sound of mp4 files. GPL 2 or later, like this project.
+CPMAddPackage(NAME faad2 GITHUB_REPOSITORY knik0/faad2 GIT_TAG 2.11.3 EXCLUDE_FROM_ALL YES)
+target_link_libraries(${PROJECT_NAME} PRIVATE faad)
+
 # TLS for the Remote Falcon client, compiled in so there is no OpenSSL to
 # install or to ship.
 CPMAddPackage(

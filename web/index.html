@@ -481,8 +481,8 @@ function viewSchedule() {
 /* ---- Files ---- */
 function queue(list) {
   for (const file of list) {
-    const usable = /\.(fseq|mp3|wav|flac)$/i.test(file.name) || /^(xlights_networks\.xml|co-universes\.json)$/i.test(file.name);
-    uploads.push({ file, sent: 0, error: usable ? '' : 'Not a type this player can use. It takes fseq, mp3, wav and flac files, and xlights_networks.xml.', done: false });
+    const usable = /\.(fseq|mp3|wav|flac|mp4|m4a|m4v|mov)$/i.test(file.name) || /^(xlights_networks\.xml|co-universes\.json)$/i.test(file.name);
+    uploads.push({ file, sent: 0, error: usable ? '' : 'Not a type this player can use. It takes fseq, mp3, wav, flac, m4a and mp4 files, and xlights_networks.xml.', done: false });
   }
   if (location.hash !== '#files') location.hash = 'files'; else render();
   pump();
@@ -544,7 +544,7 @@ function viewFiles() {
   };
   return [h('div', { class: 'bar' }, h('h2', {}, 'Files')),
     h('div', { class: 'drop' }, button('Upload files', () => $('chooser').click(), 'go'),
-      h('p', {}, 'Choose fseq sequences, their mp3, wav or flac audio, and xlights_networks.xml, or send them all from xLights with FPP Connect. You can also drop files anywhere on this page. A file with the same name is replaced.')),
+      h('p', {}, 'Choose fseq sequences, their mp3, wav, flac or m4a audio or mp4 video (only its sound is played), and xlights_networks.xml, or send them all from xLights with FPP Connect. You can also drop files anywhere on this page. A file with the same name is replaced.')),
     uploads.length ? h('ul', { class: 'sheet' }, uploads.map(u => {
       u.bar = !u.error && !u.done ? h('progress', { max: u.file.size || 1, value: u.sent, 'aria-label': 'Uploading ' + u.file.name }) : null;
       return h('li', {}, h('div', { class: 'what' }, h('strong', {}, u.file.name), u.bar || h('div', { class: 'small ' + (u.error ? 'missing' : 'soft') }, u.error || 'Uploaded')),

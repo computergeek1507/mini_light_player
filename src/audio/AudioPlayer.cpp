@@ -6,6 +6,8 @@
 #define MA_NO_GENERATION
 #include "../miniaudio.h"
 
+#include "Mp4Decoder.h"
+
 #include "spdlog/spdlog.h"
 
 struct AudioPlayer::Impl
@@ -16,6 +18,12 @@ struct AudioPlayer::Impl
 	ma_sound sound{};
 	bool engineReady{ false };
 	bool soundReady{ false };
+
+	// For mp4 files, which the engine cannot load by itself.
+	ma_resource_manager mp4{};
+	bool mp4Ready{ false };
+	ma_resource_manager_data_source stream{};
+	bool streamReady{ false };
 };
 
 AudioPlayer::AudioPlayer() : m_impl(std::make_unique<Impl>())
@@ -76,6 +84,11 @@ bool AudioPlayer::OpenEngine()
 void AudioPlayer::CloseEngine()
 {
 	Unload();
+	if (m_impl->mp4Ready)
+	{
+		ma_resource_manager_uninit(&m_impl->mp4);
+		m_impl->mp4Ready = false;
+	}
 	if (m_impl->engineReady)
 	{
 		ma_engine_uninit(&m_impl->engine);
@@ -143,12 +156,13 @@ bool AudioPlayer::Load(std::string const& file)
 	// several seconds of silence before the lights start and a few hundred MB of
 	// PCM. miniaudio reads ahead on its own job thread, so the frame loop is not
 	// exposed to disk latency.
-	ma_result const result = ma_sound_init_from_file(&m_impl->engine, file.c_str(),
-		MA_SOUND_FLAG_STREAM, nullptr, nullptr, &m_impl->sound);
+	int const result = Mp4Decoder::Handles(file) ? LoadMp4(file)
+		: ma_sound_init_from_file(&m_impl->engine, file.c_str(), MA_SOUND_FLAG_STREAM, nullptr, nullptr, &m_impl->sound);
 
 	if (result != MA_SUCCESS)
 	{
-		if (logger) logger->error("Unable to load media file ({}): {}", static_cast<int>(result), file);
+		Unload();
+		if (logger) logger->error("Unable to load media file ({}): {}", result, file);
 		return false;
 	}
 
@@ -157,12 +171,42 @@ bool AudioPlayer::Load(std::string const& file)
 	return true;
 }
 
+int AudioPlayer::LoadMp4(std::string const& file)
+{
+	if (!m_impl->mp4Ready)
+	{
+		ma_decoding_backend_vtable* backends[]{ Mp4Decoder::Backend() };
+		ma_resource_manager_config config = ma_resource_manager_config_init();
+		config.decodedFormat = ma_format_f32;
+		config.decodedSampleRate = ma_engine_get_sample_rate(&m_impl->engine);
+		config.ppCustomDecodingBackendVTables = backends;
+		config.customDecodingBackendCount = 1;
+		if (ma_result const result = ma_resource_manager_init(&config, &m_impl->mp4); result != MA_SUCCESS)
+		{
+			return result;
+		}
+		m_impl->mp4Ready = true;
+	}
+	if (ma_result const result = ma_resource_manager_data_source_init(&m_impl->mp4, file.c_str(),
+			MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM, nullptr, &m_impl->stream); result != MA_SUCCESS)
+	{
+		return result;
+	}
+	m_impl->streamReady = true;
+	return ma_sound_init_from_data_source(&m_impl->engine, &m_impl->stream, 0, nullptr, &m_impl->sound);
+}
+
 void AudioPlayer::Unload()
 {
 	if (m_impl->soundReady)
 	{
 		ma_sound_uninit(&m_impl->sound);
 		m_impl->soundReady = false;
+	}
+	if (m_impl->streamReady)
+	{
+		ma_resource_manager_data_source_uninit(&m_impl->stream);
+		m_impl->streamReady = false;
 	}
 	m_loaded = false;
 }

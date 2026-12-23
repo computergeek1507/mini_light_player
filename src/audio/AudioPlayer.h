@@ -46,6 +46,7 @@ public:
     [[nodiscard]] bool IsLoaded() const { return m_loaded; }
 
 private:
+    int LoadMp4(std::string const& file);
     bool OpenEngine();
     void CloseEngine();
 

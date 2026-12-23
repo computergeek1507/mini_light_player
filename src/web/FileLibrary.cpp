@@ -1,5 +1,6 @@
 #include "FileLibrary.h"
 
+#include "../audio/Mp4Decoder.h"
 #include "../fseq/FSEQFile.h"
 
 #include "tinyxml2.h"
@@ -70,8 +71,8 @@ FileKind FileLibrary::KindOf(std::string const& name)
 	{
 		return FileKind::Sequence;
 	}
-	// What miniaudio decodes without extra libraries.
-	if (extension == ".mp3" || extension == ".wav" || extension == ".flac")
+	// Of a video only the sound is used.
+	if (extension == ".mp3" || extension == ".wav" || extension == ".flac" || Mp4Decoder::Handles(name))
 	{
 		return FileKind::Audio;
 	}

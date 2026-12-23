@@ -188,7 +188,7 @@ def fpp_connect(folder, ddp):
     patch("sequences", "Sparse One.fseq", sparse, 10000, repeat=True)
     patch("music", "Song.wav", song, 50000)
     send("PATCH", "/api/file/sequences", b"x", {"Upload-Offset": "5", "Upload-Length": "9", "Upload-Name": "gap.fseq"}, 409)
-    send("PATCH", "/api/file/videos", b"x", {"Upload-Offset": "0", "Upload-Length": "1", "Upload-Name": "clip.mp4"}, 415)
+    send("PATCH", "/api/file/videos", b"x", {"Upload-Offset": "0", "Upload-Length": "1", "Upload-Name": "clip.avi"}, 415)
     send("PATCH", "/api/file/music", b"x", {"Upload-Offset": "0", "Upload-Length": "1", "Upload-Name": "../../up.mp3"}, 400)
     assert os.path.getsize(os.path.join(folder, "sequences", "Sparse One.fseq")) == len(sparse)
 
@@ -317,6 +317,11 @@ def web_interface(folder):
     call("POST", "/api/play", {"sequence": "sequences/Fade.fseq"}, expect=409)
     upload("xlights_networks.xml", NETWORKS)
     assert status()["outputs"] == 1
+
+    # The sound of a video will do, and counts as audio.
+    upload("Video.MP4", b"not really one")
+    assert [f["kind"] for f in call("GET", "/api/files") if f["name"] == "Video.MP4"] == ["audio"]
+    call("DELETE", "/api/files?path=music/Video.MP4")
 
     files = {f["name"]: f for f in call("GET", "/api/files")}
     carol = files["Carol & Bell's Noël.fseq"]
