@@ -58,7 +58,7 @@ public:
     WebServer(WebServer const&) = delete;
     WebServer& operator=(WebServer const&) = delete;
 
-    void Start(int port);
+    void Start(int port, int lastPort);
 
 private:
     struct Impl;

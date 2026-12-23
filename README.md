@@ -55,7 +55,7 @@ On Ubuntu Server, install `libasound2t64` for sound. The network settings in the
 mini_light_player.exe C:\path\to\show --web
 ```
 
-Then open <http://localhost:8080>. Allow it through the firewall when Windows asks, to reach it from a phone. To start it with Windows, put a shortcut to that command in the folder that `shell:startup` opens. File names with accents need Windows 10 version 1903 or newer.
+Then open the address it prints, normally <http://localhost:8080>. If another program has that port, the next free one up to 8089 is used; `--web=8090` picks one yourself. Allow it through the firewall when Windows asks, to reach it from a phone. To start it with Windows, put a shortcut to that command in the folder that `shell:startup` opens. File names with accents need Windows 10 version 1903 or newer.
 
 ## FPP Connect
 
@@ -155,7 +155,7 @@ mini_light_player <show_folder> [sequence.fseq] [media_file] [--multisync]
 - `show_folder` — an xLights show directory containing `xlights_networks.xml` (and optionally a `mini_light_player.json` or `scottplayer.json`).
 - `sequence.fseq` — play this sequence once and exit. May be an absolute path or just a file name, in which case the show folder is searched for it. Omit this to instead follow the schedules in `mini_light_player.json`/`scottplayer.json` until interrupted.
 - `media_file` — override the audio file named inside the `.fseq`.
-- `--web[=port]` — serve the web interface, on port 8080 unless given. Cannot be combined with `--tui` or a single sequence.
+- `--web[=port]` — serve the web interface, on port 8080 unless given, or the next free one up to 8089. Cannot be combined with `--tui` or a single sequence.
 - `--multisync` — act as an FPP multisync master, sending start/sync/stop packets to `239.70.80.80:32320` for remote FPP players to follow. Off by default.
 - `--tui` — show a live status dashboard (current sequence and progress, active schedule, log tail) instead of plain log lines. Only available in builds compiled with `-DMINIPLAYER_ENABLE_TUI=ON` (see [Building](#building)); a build without it logs a warning and falls back to plain output.
 

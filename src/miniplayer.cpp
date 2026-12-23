@@ -163,10 +163,10 @@ void MiniPlayer::PlayOnce(std::string const& sequence, std::string const& media)
 	Play(sequence, media);
 }
 
-void MiniPlayer::StartWeb(int port, bool forceMultisync)
+void MiniPlayer::StartWeb(int port, int lastPort, bool forceMultisync)
 {
 	m_web = std::make_unique<WebServer>(*m_player, *m_playlists, m_mutex, m_showfolder, forceMultisync);
-	m_web->Start(port);
+	m_web->Start(port, lastPort);
 }
 
 void MiniPlayer::Run()

@@ -20,7 +20,8 @@ namespace
 		printf("                (or scottplayer.json, for an existing show)\n");
 		printf("  media_file    optional audio file overriding the one named in the fseq\n");
 		printf("  --web[=port]  serve the web interface for uploading files and editing\n");
-		printf("                playlists and schedules, on port 8080 unless given\n");
+		printf("                playlists and schedules, on port 8080 unless given,\n");
+		printf("                or the next free one up to 8089\n");
 		printf("  --multisync   act as an FPP multisync master\n");
 		printf("  --tui         show a live terminal status dashboard instead of\n");
 		printf("                plain log lines (only in builds with TUI support)\n");
@@ -34,6 +35,7 @@ int main(int argc, char *argv[])
 	bool multisync{ false };
 	bool tui{ false };
 	int webPort{ 0 };
+	bool anyPort{ false };
 	std::vector<std::string> positional;
 
 	for (int i = 1; i < argc; ++i)
@@ -50,6 +52,7 @@ int main(int argc, char *argv[])
 		else if (arg == "--web")
 		{
 			webPort = 8080;
+			anyPort = true;
 		}
 		else if (arg.rfind("--web=", 0) == 0)
 		{
@@ -60,6 +63,7 @@ int main(int argc, char *argv[])
 				printf("Not a port number: %s\n", arg.c_str() + 6);
 				return 1;
 			}
+			anyPort = false;
 		}
 		else if (arg == "--help" || arg == "-h")
 		{
@@ -102,7 +106,7 @@ int main(int argc, char *argv[])
 
 		if (webPort != 0)
 		{
-			player.StartWeb(webPort, multisync);
+			player.StartWeb(webPort, anyPort ? webPort + 9 : webPort, multisync);
 		}
 
 		player.Run();

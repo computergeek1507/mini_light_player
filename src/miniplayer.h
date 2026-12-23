@@ -41,7 +41,8 @@ public:
 
     // Serves the web interface. Throws if the port cannot be opened.
     // forceMultisync is the command line switch, which wins over the setting.
-    void StartWeb(int port, bool forceMultisync);
+    // Uses the first free port of the range.
+    void StartWeb(int port, int lastPort, bool forceMultisync);
 
 private:
     // Resolves a possibly-relative name against the show folder, searching the

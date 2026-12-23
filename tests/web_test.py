@@ -585,6 +585,9 @@ def remote_falcon(folder):
     # Stop wins over anything queued.
     falcon.waiting = [("Three", 1)]
     call("POST", "/api/stop", {})
+    # A question already on its way may still take that one.
+    time.sleep(1)
+    falcon.waiting = [("Three", 1)]
     time.sleep(3)
     assert not status()["playing"] and falcon.waiting
     assert falcon.bodies("/updateWhatsPlaying")[-1] == {"playlist": ""}
@@ -817,12 +820,48 @@ def main():
     for scenario in (web_interface, xlights_and_serial, remote_falcon, network, fpp_remote):
         run(scenario)
         print(scenario.__name__, "ok")
+    port_taken()
+    print("port_taken ok")
 
 
-def run(scenario):
+def player_command():
     command = shlex.split(sys.argv[1]) if len(sys.argv) == 2 else sys.argv[1:]
     if os.path.exists(command[-1]):
         command[-1] = os.path.abspath(command[-1])
+    return command
+
+
+def port_taken():
+    """Without a port given, it moves on from one that is in use."""
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        blocker.bind(("0.0.0.0", 8080))
+        blocker.listen()
+    except OSError:
+        pass  # taken already, just as good
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as top, open(os.path.join(top, "out.txt"), "w+") as log:
+        output = lambda: open(log.name, errors="replace").read()
+        failed = subprocess.run(player_command() + [top, "--web=8080"], cwd=top, capture_output=True, timeout=60)
+        assert failed.returncode == 1 and b"cannot open port 8080" in failed.stdout, failed
+        player = subprocess.Popen(player_command() + [top, "--web"], cwd=top, stdout=log, stderr=log)
+        try:
+            end = time.time() + 30
+            while "Web interface on port" not in output():
+                assert player.poll() is None and time.time() < end, output()
+                time.sleep(0.1)
+            port = int(output().split("Web interface on port ")[1].split(",")[0])
+            assert 8080 < port < 8090, port
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+            conn.request("GET", "/api/status")
+            assert conn.getresponse().status == 200
+        finally:
+            player.kill()
+            player.wait()
+            blocker.close()
+
+
+def run(scenario):
+    command = player_command()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as top:
         folder = os.path.join(top, "show")
         os.mkdir(folder)

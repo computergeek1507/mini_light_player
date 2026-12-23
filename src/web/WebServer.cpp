@@ -248,7 +248,7 @@ WebServer::~WebServer()
 	}
 }
 
-void WebServer::Start(int port)
+void WebServer::Start(int port, int lastPort)
 {
 	auto& server = m_impl->Server;
 
@@ -268,13 +268,29 @@ void WebServer::Start(int port)
 		});
 #endif
 
-	if (!server.bind_to_port("0.0.0.0", port))
+	int const wanted = port;
+	while (!server.bind_to_port("0.0.0.0", port))
 	{
-		throw std::runtime_error("cannot open port " + std::to_string(port) +
-			" for the web interface. Another program may be using it, or it needs administrator rights.");
+		if (port < lastPort)
+		{
+			// Without this the library refuses to try again.
+			server.stop();
+			++port;
+			continue;
+		}
+		throw std::runtime_error("cannot open port " + std::to_string(wanted) +
+			" for the web interface. Another program may be using it, or it needs administrator rights. Pick another one, for example --web=8090");
 	}
 	m_thread = std::thread([this] { m_impl->Server.listen_after_bind(); });
-	m_logger->info("Web interface on port {}", port);
+	if (port != wanted)
+	{
+		m_logger->warn("Port {} is taken, using {} instead", wanted, port);
+	}
+	m_logger->info("Web interface on port {}, open http://localhost:{} here", port, port);
+	for (auto const& address : NetInfo::LocalAddresses())
+	{
+		m_logger->info("From a phone: http://{}:{}", address, port);
+	}
 
 	m_identity.WebPort = port;
 	m_discovery = std::make_unique<FppDiscovery>(m_identity,
