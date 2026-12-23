@@ -64,6 +64,7 @@ bool PlayListManager::LoadPlayLists(std::string const& configFolder)
 
 			std::error_code ec;
 			m_configLastWrite = std::filesystem::last_write_time(filepath, ec);
+			m_configSize = std::filesystem::file_size(filepath, ec);
 			return true;
 		}
 	}
@@ -326,6 +327,7 @@ bool PlayListManager::SaveJsonFile(const std::string& jsonFile)
 	// file we just wrote from our own in-memory state.
 	std::error_code ec;
 	m_configLastWrite = std::filesystem::last_write_time(jsonFile, ec);
+	m_configSize = std::filesystem::file_size(jsonFile, ec);
 	return true;
 }
 
@@ -352,6 +354,7 @@ bool PlayListManager::ReloadIfChanged()
 
 				std::error_code ec;
 				m_configLastWrite = std::filesystem::last_write_time(filepath, ec);
+				m_configSize = std::filesystem::file_size(filepath, ec);
 				return true;
 			}
 		}
@@ -368,7 +371,10 @@ bool PlayListManager::ReloadIfChanged()
 		return false;
 	}
 
-	if (written == m_configLastWrite)
+	// The time alone can miss an edit: some file systems and compilers only
+	// keep it to the second.
+	auto const size = std::filesystem::file_size(m_configPath, ec);
+	if (ec || (written == m_configLastWrite && size == m_configSize))
 	{
 		return false;
 	}
@@ -376,6 +382,7 @@ bool PlayListManager::ReloadIfChanged()
 	m_logger->info("Config file changed on disk, reloading: {}", m_configPath);
 	LoadJsonFile(m_configPath);
 	m_configLastWrite = written;
+	m_configSize = size;
 	return true;
 }
 
@@ -570,6 +577,9 @@ bool PlayListManager::PlayManual(std::string const& name, std::vector<PlayListIt
 	m_currentIdx = index;
 	m_mode = PlayMode::Manual;
 
+	m_queue.clear();
+	m_queuedPlaying = false;
+
 	m_logger->info("Playing by request: {}", name);
 	m_status = PlaybackStatus::Stopped;
 	if (!StartSequence(m_manualItems.at(index)))
@@ -581,8 +591,39 @@ bool PlayListManager::PlayManual(std::string const& name, std::vector<PlayListIt
 	return true;
 }
 
+bool PlayListManager::QueueNext(PlayListItem item)
+{
+	// A single sequence tried out from the web interface has no name.
+	if (m_mode == PlayMode::Idle || GetPlayingName().empty())
+	{
+		return false;
+	}
+	m_queue.push_back(std::move(item));
+	return true;
+}
+
+std::string PlayListManager::GetNextSequence() const
+{
+	if (m_mode == PlayMode::Manual)
+	{
+		if (m_manualNext < m_manualItems.size())
+		{
+			return m_manualItems.at(m_manualNext).SequenceFile;
+		}
+		return m_manualRepeat && !m_manualItems.empty() ? m_manualItems.front().SequenceFile : std::string();
+	}
+	auto const playlist = GetPlayList(m_currentPlaylist);
+	if (m_mode != PlayMode::Schedule || !playlist || playlist->get().PlayListItems.empty())
+	{
+		return {};
+	}
+	auto const& items = playlist->get().PlayListItems;
+	return items.at(static_cast<size_t>(m_nextSequenceIdx) < items.size() ? m_nextSequenceIdx : 0).SequenceFile;
+}
+
 void PlayListManager::StopPlaying()
 {
+	m_queue.clear();
 	m_mode = PlayMode::Idle;
 	m_status = PlaybackStatus::Stopped;
 	m_currentPlaylist.clear();
@@ -608,6 +649,15 @@ void PlayListManager::CheckSchedule()
 	if (IsScheduleHeld() && (!match || ScheduleKey(match->get()) != m_heldSchedule))
 	{
 		m_heldSchedule.clear();
+	}
+
+	m_queuedPlaying = false;
+	if (!m_queue.empty())
+	{
+		PlayListItem const item = std::move(m_queue.front());
+		m_queue.pop_front();
+		m_queuedPlaying = StartSequence(item);
+		return;
 	}
 
 	if (m_mode == PlayMode::Manual)
@@ -659,6 +709,7 @@ bool PlayListManager::StartSequence(PlayListItem const& item)
 		m_retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
 		return false;
 	}
+	++m_playId;
 	m_status = PlaybackStatus::Playing;
 	return true;
 }

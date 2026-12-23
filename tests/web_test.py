@@ -7,8 +7,8 @@ Starts the player on an empty show folder, sets a show up entirely over HTTP,
 and checks the DDP packets that come out. Needs nothing but Python. A command
 prefix works too, e.g. "wine build/mini_light_player.exe".
 """
-import datetime, http.client, json, math, os, shlex, signal, socket, struct
-import subprocess, sys, tempfile, time, urllib.parse, wave
+import datetime, http.client, http.server, json, math, os, shlex, signal, socket, struct
+import subprocess, sys, tempfile, threading, time, urllib.parse, wave
 
 CHANNELS = 300
 WINDOWS = os.name == "nt" or sys.argv[-1].endswith(".exe")
@@ -442,8 +442,150 @@ def web_interface(folder):
     ddp.sock.close()
 
 
+class FakeRemoteFalcon:
+    """The Plugins API of Remote Falcon, as far as the player uses it."""
+
+    def __init__(self):
+        self.mode, self.waiting, self.calls, self.fail = "JUKEBOX", [], [], 0
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                path = self.path.removeprefix("/plugins")
+                outer.calls.append((time.time(), self.command, path, json.loads(body) if body else None))
+                status, reply = 200, {"message": "Success"}
+                if outer.fail:
+                    outer.fail -= 1
+                    status, reply = 503, {}
+                elif self.headers.get("remotetoken") != "secret-token":
+                    status, reply = 404, None
+                elif path == "/remotePreferences":
+                    reply = {"viewerControlMode": outer.mode}
+                elif path.startswith(("/nextPlaylistInQueue", "/highestVotedPlaylist")):
+                    voting = path.startswith("/highest")
+                    assert voting == (outer.mode == "VOTING")
+                    name, index = outer.waiting.pop(0) if outer.waiting else (None, -1)
+                    reply = {"winningPlaylist" if voting else "nextPlaylist": name, "playlistIndex": index}
+                data = json.dumps(reply).encode() if reply is not None else b"Show not found"
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass  # the player changed its settings meanwhile
+
+            do_GET = do_POST = answer
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/plugins"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def bodies(self, path):
+        return [body for _, _, called, body in self.calls if called.startswith(path)]
+
+
+def remote_falcon(folder):
+    ddp = Ddp()
+    falcon = FakeRemoteFalcon()
+    remote = lambda **part: call("PUT", "/api/settings", {"remoteFalcon": part})
+    text = lambda: status()["remoteFalcon"]["text"]
+
+    upload("xlights_networks.xml", NETWORKS)
+    for name, seconds in (("One", 6), ("Two", 6), ("Three", 2), ("Four", 2)):
+        upload(name + ".fseq", fseq(seconds))
+    item = lambda name: {"seq": f"sequences/{name}.fseq", "media": ""}
+    call("POST", "/api/playlists", {"original": "", "name": "Show", "items": [item("One"), item("Two")]})
+    call("POST", "/api/playlists", {"original": "", "name": "Viewers", "items": [item("Three"), item("Four")]})
+
+    # Nothing is sent without a token, and the token never comes back out.
+    call("PUT", "/api/settings", {"remoteFalcon": {"url": "ftp://x"}}, expect=400)
+    remote(enabled=True, url=falcon.url, playlist="Viewers")
+    time.sleep(0.5)
+    assert not falcon.calls and "token" in text()
+    call("POST", "/api/remotefalcon/sync", {}, expect=409)
+    remote(token="wrong")
+    wait(lambda s: "does not know" in s["remoteFalcon"]["text"], "the bad token to be noticed")
+    remote(token=" secret-token\n")
+    wait(lambda s: s["remoteFalcon"]["ok"], "the connection")
+    assert "request" in text()
+    settings = call("GET", "/api/settings")
+    assert settings["remoteFalcon"]["hasToken"] and "secret-token" not in json.dumps(settings)
+    if not WINDOWS:
+        assert os.stat(os.path.join(folder, "player_settings.json")).st_mode & 0o077 == 0
+
+    call("POST", "/api/remotefalcon/sync", {})
+    assert falcon.bodies("/syncPlaylists") == [{"playlists": [
+        {"playlistName": "Three", "playlistDuration": 2, "playlistIndex": 1, "playlistType": "SEQUENCE"},
+        {"playlistName": "Four", "playlistDuration": 2, "playlistIndex": 2, "playlistType": "SEQUENCE"}]}]
+
+    # Trying out a single sequence must not eat a viewer's request.
+    wait(lambda s: s["remoteFalcon"]["ok"], "the connection")
+    falcon.waiting = [("Four", 2)]
+    call("POST", "/api/play", {"sequence": "sequences/Three.fseq"})
+    wait(lambda s: not s["playing"], "the single sequence")
+    assert falcon.waiting and not falcon.bodies("/nextPlaylistInQueue")
+
+    # A request plays after the current sequence, then the show goes on.
+    now = datetime.datetime.now()
+    hour = datetime.timedelta(hours=1)
+    remote(controlWithShow=True)
+    call("PUT", "/api/schedules", [schedule("Show", now - hour, now + hour)])
+    wait(lambda s: s["playing"] and s["sequence"] == "One.fseq", "the show")
+    wait(lambda s: s["playing"] and s["sequence"] == "Four.fseq", "the request")
+    assert status()["viewer"]
+    wait(lambda s: s["playing"] and s["sequence"] == "Two.fseq", "the show to go on")
+    assert not status()["viewer"]
+    playing = [body["playlist"] for body in falcon.bodies("/updateWhatsPlaying")]
+    assert playing[-2:] == ["One", "Four"] or playing[-3:] == ["One", "Four", "Two"], playing
+    assert falcon.bodies("/updateNextScheduledSequence")[:1] == [{"sequence": "Two"}] or \
+        {"sequence": "Two"} in falcon.bodies("/updateNextScheduledSequence")
+    assert falcon.bodies("/updateViewerControl")[-1] == {"viewerControlEnabled": "Y"}
+    beat = falcon.bodies("/fppHeartbeat")[-1]
+    assert beat["pluginVersion"].startswith("mini_light_player"), beat
+
+    # An outage does not touch the show, and it recovers.
+    falcon.fail = 4
+    remote(controlWithShow=False)
+    wait(lambda s: "problem" in s["remoteFalcon"]["text"], "the outage")
+    assert status()["playing"]
+    wait(lambda s: s["remoteFalcon"]["ok"], "the recovery", 40)
+
+    # Voting, and right away. The name counts, not an outdated position.
+    falcon.mode = "VOTING"
+    remote(interrupt=True)
+    wait(lambda s: "vote" in s["remoteFalcon"]["text"], "voting mode")
+    wait(lambda s: s["playing"] and not s["viewer"] and s["durationMs"] - s["elapsedMs"] > 5000, "a fresh sequence")
+    falcon.waiting = [("Three", 2), ("Gone", 7)]
+    wait(lambda s: s["playing"] and s["sequence"] == "Three.fseq", "the vote", 4)
+    wait(lambda s: s["playing"] and not s["viewer"], "the show to go on")
+    wait(lambda s: not falcon.waiting, "the unknown sequence to be skipped")
+    assert status()["playing"]
+
+    # Stop wins over anything queued.
+    falcon.waiting = [("Three", 1)]
+    call("POST", "/api/stop", {})
+    time.sleep(3)
+    assert not status()["playing"] and falcon.waiting
+    assert falcon.bodies("/updateWhatsPlaying")[-1] == {"playlist": ""}
+
+    # A new address must not be sent the old token.
+    remote(url=falcon.url + "/other")
+    assert not call("GET", "/api/settings")["remoteFalcon"]["hasToken"]
+    remote(enabled=False)
+    assert "remoteFalcon" not in status()
+    falcon.server.shutdown()
+    ddp.sock.close()
+
+
 def main():
-    for scenario in (web_interface, xlights_and_serial):
+    for scenario in (web_interface, xlights_and_serial, remote_falcon):
         run(scenario)
         print(scenario.__name__, "ok")
 

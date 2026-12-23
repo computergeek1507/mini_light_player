@@ -78,6 +78,8 @@ main.wrap { padding-top: 1.25rem; }
 .sheet .what strong { font-weight: 600; }
 .sheet .playing { box-shadow: inset 5px 0 var(--amber); }
 .missing { color: var(--stop); }
+.sheet label { min-width: 0; max-width: 100%; }
+.wide { flex: 1 1 100%; } .wide form { margin-bottom: 1rem; } details { margin-bottom: 1rem; } summary { cursor: pointer; padding: .5rem 0; } details .field { margin-bottom: .25rem; }
 .off { opacity: .6; }
 
 .split { display: grid; gap: 1.25rem; }
@@ -88,7 +90,7 @@ main.wrap { padding-top: 1.25rem; }
 
 label.field { display: block; margin-bottom: 1rem; font-weight: 500; }
 .field input, .field select, .field-in { display: block; width: 100%; margin-top: .25rem; }
-input[type=text], input[type=time], input[type=date], input[type=search], select { min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid var(--soft); border-radius: .35rem; background: var(--card); max-width: 100%; }
+input[type=text], input[type=password], input[type=time], input[type=date], input[type=search], select { min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid var(--soft); border-radius: .35rem; background: var(--card); max-width: 100%; }
 input[type=checkbox] { width: 1.25rem; height: 1.25rem; accent-color: var(--spruce); flex: none; margin: 0; }
 input[type=range] { accent-color: var(--amber); }
 .check { display: flex; gap: .6rem; align-items: center; min-height: 2.75rem; cursor: pointer; }
@@ -241,7 +243,7 @@ function paintStatus() {
   document.title = s.playing ? stem(s.sequence) + ' on Mini Light Player' : 'Mini Light Player';
   $('title').textContent = s.playing ? stem(s.sequence) : 'Nothing playing';
   let detail = nextText(s);
-  if (s.playing) detail = (s.playlist ? `From ${s.playlist}` : 'Playing once') + (s.repeat ? ', repeating' : '') + (s.media ? `, with ${s.media}` : ', no sound');
+  if (s.playing) detail = (s.viewer ? 'Chosen by viewers' : s.playlist ? `From ${s.playlist}` : 'Playing once') + (s.repeat ? ', repeating' : '') + (s.media ? `, with ${s.media}` : ', no sound');
   else if (s.held && s.active) detail = `${s.active.playList} is stopped until its schedule ends at ${clockTime(s.active.endTime)}`;
   $('detail').textContent = detail;
   const part = s.playing && s.durationMs ? Math.min(1, s.elapsedMs / s.durationMs) : 0;
@@ -256,7 +258,8 @@ function paintStatus() {
   if (document.activeElement !== $('volume')) $('volume').value = s.volume;
   const notice = s.outputs === 0 ? 'No controllers are set up yet. In xLights, open FPP Connect and send UDP Out to this player, or upload xlights_networks.xml on the Files page.' : s.message;
   $('notice').hidden = !notice; $('notice').textContent = notice || '';
-  const playing = s.playing ? s.playlist + '/' + s.index : '';
+  const playing = s.playing && !s.viewer ? s.playlist + '/' + s.index : '';
+  if ($('rf-status') && s.remoteFalcon) { $('rf-status').textContent = s.remoteFalcon.text; $('rf-status').className = 'small ' + (s.remoteFalcon.ok ? 'soft' : 'missing'); }
   if (playing !== lastPlaying) { lastPlaying = playing; markPlaying(); }
 }
 function markPlaying() {
@@ -515,6 +518,35 @@ function viewFiles() {
 }
 
 /* ---- Settings ---- */
+function remoteLine(s, save) {
+  const r = s.remoteFalcon;
+  const change = async (part, done) => { if (await save({ remoteFalcon: part }, done)) { render(); setTimeout(poll, 600); } };
+  const tick = (label, key, text) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: r[key], onchange: e => change({ [key]: e.target.checked }, text) }), label);
+  const token = h('input', { type: 'password', autocomplete: 'off', placeholder: r.hasToken ? 'Saved. Enter a new one to replace it.' : 'From your Remote Falcon account settings' });
+  const url = h('input', { type: 'text', value: r.url });
+  const list = h('select', { onchange: () => change({ playlist: list.value }, 'Playlist saved') }, h('option', { value: '' }, 'Choose a playlist'), show.playlists.map(p => h('option', { value: p.name }, p.name)));
+  if (r.playlist && !show.playlists.some(p => p.name === r.playlist)) list.append(h('option', { value: r.playlist }, r.playlist + ' (deleted)'));
+  list.value = r.playlist;
+  const sync = button(r.synced ? 'Sync again' : 'Sync playlist', async () => {
+    sync.disabled = true;
+    if (await attempt(() => api('POST', '/api/remotefalcon/sync', {}), 'Playlist synced')) render();
+    sync.disabled = false;
+  }, r.synced ? '' : 'go', { disabled: !r.hasToken || !r.playlist });
+  return h('div', { class: 'line' },
+    h('div', { class: 'what' }, h('h3', {}, 'Remote Falcon'), h('p', { class: 'soft small' }, 'Lets viewers request or vote for sequences from their phones.'),
+      r.enabled && h('p', { class: 'small soft', id: 'rf-status' }, status?.remoteFalcon?.text || '')),
+    tick('Use Remote Falcon', 'enabled', r.enabled ? 'Remote Falcon turned off' : 'Remote Falcon turned on'),
+    r.enabled && h('div', { class: 'wide' },
+      h('form', { onsubmit: e => { e.preventDefault(); const part = { url: url.value.trim() }; if (token.value.trim()) part.token = token.value.trim(); change(part, 'Remote Falcon settings saved'); } },
+        h('label', { class: 'field' }, 'Show token', token),
+        h('details', {}, h('summary', {}, 'Self-hosted server'), h('label', { class: 'field' }, 'Plugins API address', url),
+          h('p', { class: 'soft small' }, 'Changing the address clears the saved token, so enter it again.')),
+        h('button', { class: 'btn' }, 'Save token')),
+      h('label', { class: 'field' }, 'Playlist viewers choose from', list),
+      h('div', { class: 'row-actions' }, sync, h('span', { class: 'soft small' }, r.synced ? 'Later changes to this playlist are sent by themselves.' : 'Syncing replaces the list of sequences on Remote Falcon with this playlist.')),
+      tick('Play a request right away instead of after the current song', 'interrupt', 'Saved'),
+      tick('Open requests when a scheduled show starts and close them when it ends', 'controlWithShow', 'Saved')));
+}
 function serialLine(output, s, save) {
   const known = s.serialDevices.includes(output.device);
   const pick = h('select', { 'aria-label': `Port for ${output.type} on ${output.port}`, onchange: async () => {
@@ -555,6 +587,7 @@ function viewSettings() {
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'FPP MultiSync'), h('p', { class: 'soft small' }, s.multisyncForced ? 'Turned on by the command line.' : 'Keeps FPP players in remote mode in step with this one. Used from the next song.')),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.multisync, disabled: s.multisyncForced, onchange: e => save({ multisync: e.target.checked }, 'MultiSync saved') }), 'Send sync')),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Controllers'), h('p', { class: 'soft small' }, status ? `${count(status.outputs, 'output')}, ${status.channels.toLocaleString()} channels, ` + (s.fppOutputs ? 'sent by FPP Connect. Uploading xlights_networks.xml replaces them.' : 'from xlights_networks.xml') : '')), button('Upload new setup', () => $('chooser').click())),
+      remoteLine(s, save),
       s.serialOutputs.map(port => serialLine(port, s, save)),
       s.oledSupported && oledLine(s, save),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Show folder'), h('p', { class: 'soft small' }, `${s.showFolder}, ${bytes(s.freeBytes)} free`))),

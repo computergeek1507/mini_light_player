@@ -34,7 +34,7 @@ namespace Web
 	void Require(bool ok, std::string message, int status = 400);
 
 	// Replaces a file in one step, so losing power cannot leave half of one.
-	[[nodiscard]] bool WriteFile(std::filesystem::path const& target, std::string const& content);
+	[[nodiscard]] bool WriteFile(std::filesystem::path const& target, std::string const& content, bool ownerOnly = false);
 
 	[[nodiscard]] std::string Dump(nlohmann::json const& doc, int indent = 4);
 }

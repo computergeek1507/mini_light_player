@@ -68,6 +68,14 @@ namespace
 		return schedules;
 	}
 
+	// A sequence's name the way people know it.
+	std::string Stem(std::string const& path)
+	{
+		auto const slash = path.find_last_of("/\\");
+		std::string const name = slash == std::string::npos ? path : path.substr(slash + 1);
+		return name.substr(0, name.find_last_of('.'));
+	}
+
 	std::string LocalClock(char const* format)
 	{
 		std::time_t const now = std::time(nullptr);
@@ -165,7 +173,7 @@ httplib::Server::Handler Web::Guarded(httplib::Server::Handler handler)
 	};
 }
 
-bool Web::WriteFile(fs::path const& target, std::string const& content)
+bool Web::WriteFile(fs::path const& target, std::string const& content, bool ownerOnly)
 {
 	fs::path temporary = target;
 	temporary += ".tmp";
@@ -179,6 +187,10 @@ bool Web::WriteFile(fs::path const& target, std::string const& content)
 		}
 	}
 	std::error_code ec;
+	if (ownerOnly)
+	{
+		fs::permissions(temporary, fs::perms::owner_read | fs::perms::owner_write, ec);
+	}
 	fs::rename(temporary, target, ec);
 	return !ec;
 }
@@ -187,7 +199,7 @@ WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mu
 	std::string showFolder, bool forceMultisync) :
 	m_player(player), m_playlists(playlists), m_mutex(mutex), m_showFolder(std::move(showFolder)),
 	m_forceMultisync(forceMultisync), m_files(fs::path(m_showFolder)),
-	m_oled([this] { return GetOledContent(); }), m_impl(std::make_unique<Impl>()),
+	m_oled([this] { return GetOledContent(); }), m_remote(MakeRemoteHooks()), m_impl(std::make_unique<Impl>()),
 	m_logger(spdlog::get("miniplayer"))
 {
 	LoadSettings();
@@ -207,6 +219,7 @@ WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mu
 	AddFileRoutes();
 	AddPlaybackRoutes();
 	AddFppRoutes();
+	AddRemoteRoutes();
 }
 
 WebServer::~WebServer()
@@ -251,6 +264,7 @@ void WebServer::Start(int port)
 	m_discovery = std::make_unique<FppDiscovery>(m_identity);
 	m_discovery->Start();
 	m_oled.Configure(m_settings.Oled);
+	m_remote.Configure(m_settings.Remote);
 }
 
 void WebServer::LoadSettings()
@@ -269,10 +283,17 @@ void WebServer::LoadSettings()
 		m_settings.Uuid = doc.value("uuid", std::string());
 		m_settings.SerialPorts = doc.value("serialPorts", std::map<std::string, std::string>{});
 		m_settings.Oled = OledFromJson(doc.value("oled", json::object()), {});
+		json const remote = doc.value("remoteFalcon", json::object());
+		m_settings.Remote = RemoteFromJson(remote, {});
+		m_settings.Remote.Synced = remote.value("synced", std::string());
 	}
 	catch (json::exception const& ex)
 	{
 		m_logger->warn("Ignoring {}: {}", kSettingsFile, ex.what());
+	}
+	catch (ApiError const& error)
+	{
+		m_logger->warn("Ignoring part of {}: {}", kSettingsFile, error.Message);
 	}
 }
 
@@ -285,7 +306,16 @@ bool WebServer::SaveSettings() const
 		{ "uuid", m_settings.Uuid },
 		{ "serialPorts", m_settings.SerialPorts },
 		{ "oled", OledToJson(m_settings.Oled) },
-	}));
+		{ "remoteFalcon", {
+			{ "enabled", m_settings.Remote.Enabled },
+			{ "token", m_settings.Remote.Token },
+			{ "url", m_settings.Remote.Url },
+			{ "playlist", m_settings.Remote.Playlist },
+			{ "interrupt", m_settings.Remote.Interrupt },
+			{ "controlWithShow", m_settings.Remote.ControlWithShow },
+			{ "synced", m_settings.Remote.Synced },
+		} },
+	}), true); // it holds the show token
 }
 
 void WebServer::ApplySettings()
@@ -312,7 +342,7 @@ OledContent WebServer::GetOledContent()
 	if (content.Playing)
 	{
 		content.Title = fs::path(m_player.GetSequenceName()).stem().string();
-		content.Detail = m_playlists.GetPlayingName();
+		content.Detail = m_playlists.IsQueuedPlaying() ? "Viewer request" : m_playlists.GetPlayingName();
 		content.ElapsedMS = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
 		content.DurationMS = m_player.GetDurationMS();
 	}
@@ -341,6 +371,134 @@ std::string WebServer::SaveShow()
 		: "Could not write to the show folder. The change works until the player restarts.";
 }
 
+RemoteFalcon::Hooks WebServer::MakeRemoteHooks()
+{
+	RemoteFalcon::Hooks hooks;
+	hooks.State = [this]
+		{
+			std::lock_guard const lock(m_mutex);
+			RemoteFalcon::ShowState state;
+			state.Playing = m_player.IsPlaying();
+			state.Active = state.Playing || m_playlists.GetMode() != PlayMode::Idle;
+			state.Scheduled = m_playlists.GetMode() == PlayMode::Schedule;
+			// Not for a single sequence that is being tried out.
+			state.TakesRequests = m_playlists.GetMode() != PlayMode::Idle && !m_playlists.GetPlayingName().empty();
+			state.FromViewer = m_playlists.IsQueuedPlaying();
+			state.PlayId = m_playlists.GetPlayId();
+			state.Next = Stem(m_playlists.GetNextSequence());
+			if (state.Playing)
+			{
+				state.Sequence = Stem(m_player.GetSequenceName());
+				uint64_t const elapsed = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
+				state.RemainingMS = m_player.GetDurationMS() - std::min<uint64_t>(elapsed, m_player.GetDurationMS());
+			}
+			return state;
+		};
+	hooks.Entries = [this](std::string const& name)
+		{
+			std::vector<PlayListItem> items;
+			{
+				std::lock_guard const lock(m_mutex);
+				if (auto const playlist = m_playlists.GetPlayList(name); playlist)
+				{
+					items = playlist->get().PlayListItems;
+				}
+			}
+			auto const files = m_files.List();
+			std::vector<RemoteFalcon::Entry> entries;
+			for (auto const& item : items)
+			{
+				std::string const file = Stem(item.SequenceFile);
+				auto const found = std::find_if(files.begin(), files.end(), [&](ShowFile const& candidate)
+					{ return candidate.Kind == FileKind::Sequence && Stem(candidate.Name) == file; });
+				entries.push_back({ file, found == files.end() ? 0 : found->DurationMS / 1000 });
+			}
+			return entries;
+		};
+	hooks.Play = [this](std::string const& name, int position, bool now)
+		{
+			std::lock_guard const lock(m_mutex);
+			auto const playlist = m_playlists.GetPlayList(m_settings.Remote.Playlist);
+			if (!playlist)
+			{
+				return false;
+			}
+			auto const& items = playlist->get().PlayListItems;
+			auto const same = [&](PlayListItem const& item) { return Stem(item.SequenceFile) == name; };
+			// The position tells two entries of the same sequence apart. The
+			// name decides, as the playlist may have changed since the sync.
+			auto found = std::find_if(items.begin(), items.end(), same);
+			if (position >= 1 && static_cast<size_t>(position) <= items.size() && same(items.at(position - 1)))
+			{
+				found = items.begin() + (position - 1);
+			}
+			if (found == items.end() || !m_playlists.QueueNext(*found))
+			{
+				return false;
+			}
+			if (now)
+			{
+				m_player.StopSequence();
+			}
+			return true;
+		};
+	hooks.SaveSynced = [this](std::string const& hash)
+		{
+			std::lock_guard const lock(m_mutex);
+			m_settings.Remote.Synced = hash;
+			SaveSettings();
+		};
+	return hooks;
+}
+
+json WebServer::RemoteToJson() const
+{
+	RemoteFalconSettings const& remote = m_settings.Remote;
+	return {
+		{ "enabled", remote.Enabled },
+		// Not the token itself: it gives control over the show on their site.
+		{ "hasToken", !remote.Token.empty() },
+		{ "url", remote.Url },
+		{ "defaultUrl", RemoteFalconSettings::kDefaultUrl },
+		{ "playlist", remote.Playlist },
+		{ "interrupt", remote.Interrupt },
+		{ "controlWithShow", remote.ControlWithShow },
+		{ "synced", !remote.Synced.empty() },
+	};
+}
+
+RemoteFalconSettings WebServer::RemoteFromJson(json const& doc, RemoteFalconSettings settings)
+{
+	RemoteFalconSettings const before = settings;
+	settings.Url = doc.value("url", settings.Url);
+	if (settings.Url.empty())
+	{
+		settings.Url = RemoteFalconSettings::kDefaultUrl;
+	}
+	bool const printable = std::none_of(settings.Url.begin(), settings.Url.end(),
+		[](unsigned char c) { return c <= 0x20 || c >= 0x7F; });
+	Require(printable && (settings.Url.starts_with("https://") || settings.Url.starts_with("http://")),
+		"The Remote Falcon address has to start with https://");
+	// Otherwise anyone on the network could have the saved token sent to them
+	// by changing the address.
+	if (settings.Url != before.Url)
+	{
+		settings.Token.clear();
+	}
+
+	settings.Token = doc.value("token", settings.Token);
+	std::erase_if(settings.Token, [](unsigned char c) { return c <= 0x20 || c >= 0x7F; });
+	settings.Playlist = doc.value("playlist", settings.Playlist);
+	settings.Enabled = doc.value("enabled", settings.Enabled);
+	settings.Interrupt = doc.value("interrupt", settings.Interrupt);
+	settings.ControlWithShow = doc.value("controlWithShow", settings.ControlWithShow);
+	if (settings.Url != before.Url || settings.Token != before.Token || settings.Playlist != before.Playlist)
+	{
+		settings.Synced.clear();
+	}
+	return settings;
+}
+
 json WebServer::Status() const
 {
 	bool const playing = m_player.IsPlaying();
@@ -353,6 +511,7 @@ json WebServer::Status() const
 		{ "mode", mode == PlayMode::Manual ? "manual" : mode == PlayMode::Schedule ? "schedule" : "idle" },
 		{ "playlist", m_playlists.GetPlayingName() },
 		{ "index", m_playlists.GetCurrentIndex() },
+		{ "viewer", m_playlists.IsQueuedPlaying() },
 		{ "repeat", m_playlists.IsRepeating() },
 		{ "held", m_playlists.IsScheduleHeld() },
 		{ "message", m_player.GetLastError() },
@@ -367,6 +526,10 @@ json WebServer::Status() const
 		status["media"] = m_player.IsMusic() ? m_player.GetMediaName() : std::string();
 		status["elapsedMs"] = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
 		status["durationMs"] = m_player.GetDurationMS();
+	}
+	if (m_settings.Remote.Enabled)
+	{
+		status["remoteFalcon"] = { { "text", m_remote.GetStatus() }, { "ok", m_remote.IsHealthy() } };
 	}
 	if (auto const active = m_playlists.GetActiveSchedule(); active)
 	{
@@ -497,6 +660,7 @@ void WebServer::AddRoutes()
 				{ "oledBuses", OledDisplay::Buses() },
 				{ "oled", OledToJson(m_settings.Oled) },
 				{ "oledError", m_oled.GetError() },
+				{ "remoteFalcon", RemoteToJson() },
 				{ "showFolder", fs::absolute(m_files.Root(), ec).string() },
 				{ "freeBytes", ec ? 0 : static_cast<uint64_t>(space.available) },
 			});
@@ -517,15 +681,41 @@ void WebServer::AddRoutes()
 			{
 				changed.Oled = OledFromJson(body.at("oled"), changed.Oled);
 			}
+			if (body.contains("remoteFalcon"))
+			{
+				changed.Remote = RemoteFromJson(body.at("remoteFalcon"), changed.Remote);
+			}
 			m_settings = changed;
 			ApplySettings();
 			bool const saved = SaveSettings();
 			OledSettings const oled = m_settings.Oled;
+			RemoteFalconSettings const remote = m_settings.Remote;
 			// Outside the lock: stopping the screen waits for its thread, which
 			// takes the lock to find out what to show.
 			lock.unlock();
 			m_oled.Configure(oled);
+			m_remote.Configure(remote);
 			Require(saved, "Could not write to the show folder. The change works until the player restarts.", 500);
+			Send(res, json::object());
+		}));
+}
+
+void WebServer::AddRemoteRoutes()
+{
+	m_impl->Server.Post("/api/remotefalcon/sync", Guarded([this](auto const&, auto& res)
+		{
+			RemoteFalconSettings remote;
+			{
+				std::lock_guard const lock(m_mutex);
+				remote = m_settings.Remote;
+			}
+			std::string const problem = m_remote.Sync(remote);
+			Require(problem.empty(), problem, 409);
+			{
+				std::lock_guard const lock(m_mutex);
+				remote = m_settings.Remote;
+			}
+			m_remote.Configure(remote);
 			Send(res, json::object());
 		}));
 }

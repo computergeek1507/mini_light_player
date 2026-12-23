@@ -7,6 +7,7 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 ## Features
 
 - **FPP Connect** — xLights can send sequences, audio, controllers and playlists straight to it.
+- **Remote Falcon** — viewers can request or vote for sequences from their phones.
 - **Web interface** (`--web`) for uploading sequences and audio, building playlists, scheduling them, and starting or stopping the show from a phone. It is compiled into the binary and needs no internet access.
 - Reads xLights `xlights_networks.xml` and drives **E1.31 (sACN)**, **Art-Net** and **DDP** outputs, splitting a single network row across multiple universes when it needs more than 512 channels.
 - Plays **musical sequences** (`.fseq` + audio) with the light data locked to the audio playback position, and **animation sequences** (`.fseq` alone) on a steady wall-clock timer.
@@ -53,6 +54,19 @@ xLights sees the player as an FPP, so *Tools > FPP Connect* can fill it directly
 If the player does not show up, use *Add FPP* with its address. FPP Connect assumes port 80, and only newer versions of xLights find a player on another port, so prefer port 80. The player reports itself as FPP 9.5 in player mode.
 
 What FPP Connect sends is kept in `co-universes.json`, FPP's own format, and replaces the network controllers of `xlights_networks.xml`. The same file from an existing FPP can be uploaded on the Files page. Uploading `xlights_networks.xml` there goes back to that one.
+
+## Remote Falcon
+
+The player can take requests and votes from [Remote Falcon](https://remotefalcon.com) itself, without the FPP plugin. Under Settings:
+
+1. Turn on *Use Remote Falcon* and enter the show token from your Remote Falcon account.
+2. Pick the playlist viewers choose from and press *Sync playlist*. This replaces the active sequences on Remote Falcon. Later changes to that playlist are synced by themselves.
+
+Whether viewers request or vote is set on Remote Falcon. A few seconds before a sequence ends, the player asks for the next request or the winner, plays it, and then goes on with the show. Alternatively a request can start right away; the interrupted sequence is not resumed, the show goes on with the one after it.
+
+This works while a schedule or a playlist is running, not when idle. It needs an internet connection, and when that fails the show simply goes on. Song titles and artists are not sent, so set those on Remote Falcon. The token is stored in `player_settings.json` in the show folder; leave that file out when sharing a show.
+
+Use one player per show token: turn off the plugin on an FPP that uses the same one, or they will take each other's requests.
 
 ## Serial DMX and Renard
 

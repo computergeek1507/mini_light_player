@@ -62,6 +62,20 @@ CPMAddPackage("gh:andreacasalino/Minimal-Socket#v.3.1")
 CPMAddPackage(NAME httplib GITHUB_REPOSITORY yhirose/cpp-httplib GIT_TAG v0.72.0 DOWNLOAD_ONLY YES)
 target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 
+# TLS for the Remote Falcon client, compiled in so there is no OpenSSL to
+# install or to ship.
+CPMAddPackage(
+  NAME mbedtls
+  GITHUB_REPOSITORY Mbed-TLS/mbedtls
+  GIT_TAG v3.6.8
+  OPTIONS "ENABLE_PROGRAMS OFF" "ENABLE_TESTING OFF" "GEN_FILES OFF" "MBEDTLS_FATAL_WARNINGS OFF"
+          "DISABLE_PACKAGE_CONFIG_AND_INSTALL ON")
+target_link_libraries(${PROJECT_NAME} PRIVATE mbedtls mbedx509 mbedcrypto)
+target_compile_definitions(${PROJECT_NAME} PRIVATE CPPHTTPLIB_MBEDTLS_SUPPORT
+  # Its thread support does not cover Windows. RemoteFalcon, the only user,
+  # makes one call at a time instead.
+  CPPHTTPLIB_MBEDTLS_SINGLE_THREADED)
+
 if(MINIPLAYER_ENABLE_TUI)
   CPMAddPackage("gh:ArthurSonzogni/FTXUI@7.0.1")
 endif()
@@ -139,7 +153,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 if(WIN32)
-  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 crypt32)
+  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 crypt32 bcrypt)
   # Empty, to match the plain #define in the sources that have their own.
   target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX=)
 endif()

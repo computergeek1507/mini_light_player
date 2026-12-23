@@ -5,6 +5,7 @@
 #include "FppDiscovery.h"
 
 #include "../oled/OledDisplay.h"
+#include "../remote/RemoteFalcon.h"
 
 #include <nlohmann/json.hpp>
 
@@ -35,6 +36,7 @@ struct PlayerSettings
     std::map<std::string, std::string> SerialPorts;
 
     OledSettings Oled;
+    RemoteFalconSettings Remote;
 };
 
 // The web interface and the JSON API behind it.
@@ -57,12 +59,19 @@ private:
     void AddFileRoutes();
     void AddPlaybackRoutes();
     void AddFppRoutes();
+    void AddRemoteRoutes();
 
     // Throws if the file is not one to accept.
     void CheckUpload(std::string const& name, uint64_t size) const;
 
     [[nodiscard]] static std::string HardwareModel();
     [[nodiscard]] OledContent GetOledContent();
+
+    [[nodiscard]] RemoteFalcon::Hooks MakeRemoteHooks();
+    [[nodiscard]] nlohmann::json RemoteToJson() const;
+    // Throws if they make no sense. A token is only kept for the address it
+    // was entered for.
+    [[nodiscard]] static RemoteFalconSettings RemoteFromJson(nlohmann::json const& doc, RemoteFalconSettings settings);
 
     void LoadSettings();
     bool SaveSettings() const;
@@ -85,6 +94,7 @@ private:
     FppIdentity m_identity;
     std::unique_ptr<FppDiscovery> m_discovery;
     OledDisplay m_oled;
+    RemoteFalcon m_remote;
 
     std::unique_ptr<Impl> m_impl;
     std::thread m_thread;

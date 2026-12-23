@@ -10,6 +10,8 @@
 #include "spdlog/spdlog.h"
 
 #include <chrono>
+#include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -78,6 +80,20 @@ public:
     // its window closes. Without the hold the scheduler would restart the show
     // on its next tick and a Stop button could not stop anything.
     void StopPlaying();
+    // Plays an item after the current sequence, then goes on with the show
+    // where it was. Several are played in the order they came. Only while a
+    // playlist is running; returns whether it was taken.
+    bool QueueNext(PlayListItem item);
+
+    // Whether what is playing came from QueueNext().
+    [[nodiscard]] bool IsQueuedPlaying() const { return m_queuedPlaying; }
+
+    // The sequence the show itself goes on with, empty if this is the last.
+    [[nodiscard]] std::string GetNextSequence() const;
+
+    // Different for every sequence started.
+    [[nodiscard]] uint64_t GetPlayId() const { return m_playId; }
+
     void ResumeSchedule() { m_heldSchedule.clear(); }
     [[nodiscard]] bool IsScheduleHeld() const { return !m_heldSchedule.empty(); }
 
@@ -153,6 +169,10 @@ private:
     size_t m_manualNext{ 0 };
     bool m_manualRepeat{ false };
 
+    std::deque<PlayListItem> m_queue;
+    bool m_queuedPlaying{ false };
+    uint64_t m_playId{ 0 };
+
     // Identifies the schedule StopPlaying() silenced, empty when none is.
     std::string m_heldSchedule;
 
@@ -173,6 +193,7 @@ private:
     std::string m_configFolder;
     std::string m_configPath;
     std::filesystem::file_time_type m_configLastWrite{};
+    std::uintmax_t m_configSize{ 0 };
 
     PlaybackStatus m_status{PlaybackStatus::Stopped};
 
