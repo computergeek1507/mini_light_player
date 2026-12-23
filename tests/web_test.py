@@ -598,8 +598,91 @@ def remote_falcon(folder):
     ddp.sock.close()
 
 
+FAKE_NMCLI = r"""#!/usr/bin/env python3
+# Stands in for NetworkManager, with as much of it as the player uses.
+import json, os, sys
+path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "network.json")
+state = json.load(open(path))
+args = sys.argv[1:]
+state["calls"].append(args)
+line = " ".join(args)
+auto = {"ipv4.method": "auto", "ipv4.addresses": "", "ipv4.gateway": "", "ipv4.dns": ""}
+if "RUNNING" in args:
+    print("running")
+elif "permissions" in args:
+    print("org.freedesktop.NetworkManager.network-control:yes\norg.freedesktop.NetworkManager.settings.modify.system:yes")
+elif "status" in args:
+    print("eth0:ethernet:connected:uuid-eth:Wired\nwlan0:wifi:connected:uuid-wifi:My\\: Net\nlo:loopback:unmanaged::")
+elif "modify" in args:
+    uuid = args[args.index("uuid") + 1]
+    rest = args[args.index("uuid") + 2:]
+    change = dict(zip(rest[::2], rest[1::2]))
+    state["memory"].setdefault(uuid, dict(auto)).update(change)
+    if "--temporary" not in args:
+        state["disk"].setdefault(uuid, dict(auto)).update(change)
+elif "up" in args:
+    if state["memory"].get(args[args.index("uuid") + 1], auto)["ipv4.method"] == "auto" and "eth0" in args:
+        print("Error: Connection activation failed: IP configuration could not be reserved")
+        json.dump(state, open(path, "w"))
+        sys.exit(4)
+elif "device show" in line:
+    print({"IP4.ADDRESS": "192.168.1.23/24", "IP4.GATEWAY": "192.168.1.1", "IP4.DNS": "192.168.1.1 | 9.9.9.9"}[args[1]])
+elif "connection show uuid" in line:
+    print(state["memory"].get(args[-1], auto)[args[1]])
+json.dump(state, open(path, "w"))
+"""
+
+
+def network(folder):
+    if WINDOWS:
+        assert not call("GET", "/api/network")["available"]
+        return
+    state = lambda: json.load(open(os.path.join(os.path.dirname(folder), "bin", "network.json")))
+    progress = lambda s: s.get("network", {}).get("state")
+    fixed = {"interface": "eth0", "dhcp": False, "address": "10.0.0.5", "prefix": 24, "gateway": "", "dns": ["10.0.0.1"]}
+
+    listed = call("GET", "/api/network")
+    assert listed["available"] and listed["allowed"], listed
+    assert [i["name"] for i in listed["interfaces"]] == ["eth0", "wlan0"], listed
+    wifi = listed["interfaces"][1]
+    assert wifi["connection"] == "My: Net" and wifi["address"] == "192.168.1.23", wifi
+    assert wifi["dns"] == ["192.168.1.1", "9.9.9.9"] and wifi["dhcp"], wifi
+
+    for bad in ({"address": "10.0.0.255"}, {"address": "10.0.0"}, {"prefix": 31}, {"gateway": "10.0.1.1"},
+                {"gateway": "10.0.0.5"}, {"dns": ["dns"]}, {"interface": "lo"}, {"address": "10.0.0.5 --help"}):
+        call("PUT", "/api/network", {**fixed, **bad}, expect=409)
+    call("POST", "/api/network/keep", {}, expect=409)
+    assert not state()["memory"]
+
+    # A trial is not on disk until it is kept.
+    call("PUT", "/api/network", fixed)
+    call("PUT", "/api/network", fixed, expect=409)
+    wait(lambda s: progress(s) == "trial", "the trial")
+    assert status()["network"]["secondsLeft"] > 100
+    assert state()["memory"]["uuid-eth"]["ipv4.addresses"] == "10.0.0.5/24" and not state()["disk"]
+    call("POST", "/api/network/keep", {})
+    wait(lambda s: progress(s) is None, "the settings to be kept")
+    kept = {"ipv4.method": "manual", "ipv4.addresses": "10.0.0.5/24", "ipv4.gateway": "", "ipv4.dns": "10.0.0.1"}
+    assert state()["disk"] == {"uuid-eth": kept}, state()["disk"]
+
+    # Undone by hand.
+    call("PUT", "/api/network", {**fixed, "address": "10.0.0.6"})
+    wait(lambda s: progress(s) == "trial", "the trial")
+    call("POST", "/api/network/undo", {})
+    wait(lambda s: progress(s) is None, "the change to be undone")
+    assert state()["memory"]["uuid-eth"] == kept
+
+    # Undone by itself: this network has no DHCP server.
+    call("PUT", "/api/network", {"interface": "eth0", "dhcp": True})
+    wait(lambda s: progress(s) == "idle", "the failure")
+    assert "No address was handed out" in status()["network"]["message"]
+    assert state()["memory"]["uuid-eth"] == kept and state()["calls"][-1][2:4] == ["connection", "up"]
+    call("POST", "/api/network/undo", {})
+    assert "network" not in status()
+
+
 def main():
-    for scenario in (web_interface, xlights_and_serial, remote_falcon):
+    for scenario in (web_interface, xlights_and_serial, remote_falcon, network):
         run(scenario)
         print(scenario.__name__, "ok")
 
@@ -612,7 +695,18 @@ def run(scenario):
         folder = os.path.join(top, "show")
         os.mkdir(folder)
         log = open(os.path.join(top, "out.txt"), "w+")
-        player = subprocess.Popen(command + [folder, f"--web={PORT}"], cwd=top, stdout=log, stderr=log)
+        env = dict(os.environ)
+        if not WINDOWS:
+            # For every scenario, so no test can touch the network of this machine.
+            tools = os.path.join(top, "bin")
+            os.mkdir(tools)
+            with open(os.path.join(tools, "nmcli"), "w") as f:
+                f.write(FAKE_NMCLI)
+            os.chmod(os.path.join(tools, "nmcli"), 0o755)
+            with open(os.path.join(tools, "network.json"), "w") as f:
+                json.dump({"memory": {}, "disk": {}, "calls": []}, f)
+            env["PATH"] = tools + os.pathsep + env.get("PATH", "")
+        player = subprocess.Popen(command + [folder, f"--web={PORT}"], cwd=top, stdout=log, stderr=log, env=env)
         try:
             for _ in range(300):
                 try:

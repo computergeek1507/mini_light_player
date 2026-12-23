@@ -67,9 +67,10 @@ main.wrap { padding-top: 1.25rem; }
 .btn:disabled { opacity: .45; cursor: default; }
 .icon { min-width: 2.75rem; padding: .4rem; }
 .row-actions { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
-.soft { color: var(--soft); } .small { font-size: .9375rem; }
+.soft { color: var(--soft); }
+.sheet > div > .line { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; padding: .7rem 1rem; border-bottom: 1px solid var(--line); } .small { font-size: .9375rem; }
 .notice { background: var(--warn-bg); color: var(--warn-ink); padding: .7rem 1rem; border-radius: .5rem; margin-bottom: 1rem; }
-.clock { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; } .clock .btn { color: var(--ink); }
+.clock { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; } .clock .btn:not(.go) { color: var(--ink); }
 .empty { border: 2px dashed var(--line); border-radius: .5rem; padding: 1.5rem 1rem; color: var(--soft); }
 
 /* Rows sit on one sheet, split by rules */
@@ -144,6 +145,8 @@ dialog h2 { margin-bottom: 1rem; }
   <p class="notice" id="notice" role="status" hidden></p>
   <div class="notice clock" id="wrong-clock" hidden><span id="wrong-clock-text"></span>
     <span class="row-actions"><button class="btn" id="fix-clock">Set clock</button><button class="btn" id="ignore-clock">Ignore</button></span></div>
+  <div class="notice clock" id="net" hidden><span id="net-text"></span>
+    <span class="row-actions"><button class="btn go" id="net-keep">Keep</button><button class="btn" id="net-undo">Undo</button></span></div>
   <div id="view"></div>
 </main>
 <input type="file" id="chooser" multiple hidden>
@@ -184,10 +187,14 @@ async function api(method, path, body) {
   return data;
 }
 let toastTimer;
+const toastBox = $('toast');
 function toast(text, bad) {
-  $('toast').textContent = text; $('toast').className = bad ? 'bad' : ''; $('toast').hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, bad ? 7000 : 2500);
+  // An open dialog covers everything that is not inside it.
+  ($('dialog').open ? $('dialog') : document.body).append(toastBox);
+  toastBox.textContent = text; toastBox.className = bad ? 'bad' : ''; toastBox.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => toastBox.hidden = true, bad ? 7000 : 2500);
 }
+$('dialog').addEventListener('close', () => document.body.append(toastBox));
 // Runs an action, reports a failure, and says whether it worked.
 async function attempt(action, done) {
   try { await action(); if (done) toast(done); return true; }
@@ -269,6 +276,12 @@ function paintStatus() {
   const off = s.canSetClock ? Math.abs(new Date(s.time) - Date.now()) : 0;
   $('wrong-clock').hidden = off < 120e3 || ignoreClock;
   if (off >= 120e3) $('wrong-clock-text').textContent = `The player's clock says ${wallTime(new Date(s.time))}, but here it is ${wallTime(new Date())}. Schedules follow the player's clock.`;
+  const n = s.network, trial = n?.state === 'trial';
+  $('net').hidden = !n;
+  if (n) $('net-text').textContent = trial ? `New network settings on ${n.interface}. Keep them? They are undone in ${n.secondsLeft} seconds.`
+    : n.state === 'applying' ? `Changing the network on ${n.interface}` : n.state === 'undoing' ? `Undoing the network change on ${n.interface}` : n.message;
+  $('net-keep').hidden = !trial; $('net-undo').hidden = !!n && n.state !== 'trial' && n.state !== 'idle';
+  $('net-undo').textContent = trial ? 'Undo' : 'Dismiss';
   const playing = s.playing && !s.viewer ? s.playlist + '/' + s.index : '';
   if ($('rf-status') && s.remoteFalcon) { $('rf-status').textContent = s.remoteFalcon.text; $('rf-status').className = 'small ' + (s.remoteFalcon.ok ? 'soft' : 'missing'); }
   if (playing !== lastPlaying) { lastPlaying = playing; markPlaying(); }
@@ -287,6 +300,8 @@ const command = (path, body) => attempt(async () => { status = await api('POST',
 $('stop').onclick = () => command('/api/stop');
 $('skip').onclick = () => command('/api/skip');
 $('resume').onclick = () => command('/api/resume');
+$('net-keep').onclick = async () => { if (await attempt(() => api('POST', '/api/network/keep', {}), 'Network settings kept')) { poll(); if (view() === 'settings') setTimeout(render, 1000); } };
+$('net-undo').onclick = async () => { await attempt(() => api('POST', '/api/network/undo', {})); poll(); };
 $('fix-clock').onclick = async () => { if (await setClock() && view() === 'settings') render(); };
 $('ignore-clock').onclick = () => { ignoreClock = true; $('wrong-clock').hidden = true; };
 $('volume').onchange = e => attempt(() => api('PUT', '/api/settings', { volume: +e.target.value }));
@@ -302,7 +317,8 @@ function openDialog(title, content, action, onconfirm, danger) {
   const form = h('form', { onsubmit: async e => { e.preventDefault(); if (await onconfirm() !== false) $('dialog').close(); } },
     h('h2', {}, title), content,
     h('div', { class: 'end' }, button('Cancel', () => $('dialog').close()), h('button', { class: 'btn ' + (danger ? 'bad' : 'go') }, action)));
-  $('dialog').replaceChildren(form); $('dialog').showModal();
+  toastBox.hidden = true;
+  $('dialog').replaceChildren(form); if (!$('dialog').open) $('dialog').showModal();
 }
 
 /* ---- Playlists ---- */
@@ -531,6 +547,58 @@ function viewFiles() {
 }
 
 /* ---- Settings ---- */
+const maskOf = prefix => [24, 16, 8, 0].map(shift => (prefix ? (0xffffffff << (32 - prefix)) >>> shift : 0) & 255).join('.');
+// Takes 255.255.255.0, /24 or 24. Anything else gives 0, which the player refuses.
+function prefixOf(text) {
+  text = text.trim().replace(/^\//, '');
+  if (/^\d{1,2}$/.test(text)) return +text;
+  for (let prefix = 1; prefix <= 32; prefix++) if (maskOf(prefix) === text) return prefix;
+  return 0;
+}
+const netName = i => i.type === 'wifi' ? 'Wi-Fi' : 'Ethernet';
+function editNetwork(i, net) {
+  const field = (label, value, hint) => { const input = h('input', { type: 'text', value: value || '', placeholder: hint, inputMode: 'decimal', autocomplete: 'off' }); return [input, h('label', { class: 'field' }, label, input)]; };
+  const mode = h('select', { onchange: () => fixed.hidden = mode.value === 'dhcp' }, h('option', { value: 'dhcp' }, 'Automatic (DHCP)'), h('option', { value: 'static' }, 'Fixed address'));
+  mode.value = i.dhcp ? 'dhcp' : 'static';
+  const [address, a] = field('Address', i.address, '192.168.1.50'), [mask, m] = field('Subnet mask', maskOf(i.prefix || 24), '255.255.255.0');
+  const [gateway, g] = field('Gateway (router)', i.gateway, 'None'), [dns, d] = field('DNS servers', i.dns.join(', '), 'None');
+  const fixed = h('div', { hidden: i.dhcp }, h('div', { class: 'two' }, a, m, g, d),
+    h('p', { class: 'soft small' }, 'Leave gateway and DNS empty on a network that is only for controllers.'));
+  // The address bar says whether this page came in over the interface being changed.
+  const here = location.hostname === i.address;
+  openDialog(`${netName(i)} settings`, h('div', {}, h('label', { class: 'field' }, 'Address is set', mode), fixed,
+    h('p', { class: 'small', style: 'margin-top:.75rem' }, 'The new settings are tried for two minutes. If you do not confirm them on this page by then, the old ones come back. Best done while no show is running.')),
+    'Try settings', async () => {
+      const dhcp = mode.value === 'dhcp';
+      const body = { interface: i.name, dhcp, address: address.value.trim(), prefix: prefixOf(mask.value), gateway: gateway.value.trim(), dns: dns.value.split(/[\s,]+/).filter(Boolean) };
+      if (!await attempt(() => api('PUT', '/api/network', body))) return false;
+      poll();
+      if (!here || (!dhcp && body.address === i.address)) return;
+      const port = location.port ? ':' + location.port : '';
+      const target = `http://${dhcp ? net.hostname + '.local' : body.address}${port}/`;
+      setTimeout(() => {
+        openDialog('Moving to the new address', h('div', {},
+          h('p', {}, 'Open ', h('a', { href: target }, target), ' and press Keep there within two minutes.'),
+          h('p', { class: 'soft small', style: 'margin-top:.75rem' }, dhcp ? 'If that does not open, look up the new address in your router or on the OLED screen.'
+            : 'If your phone or computer is in another network, connect it to the new one first. If nothing happens, wait and this address works again.')), 'Open', () => { location.href = target; return false; });
+      }, 0);
+    });
+}
+function networkLines(holder) {
+  attempt(async () => {
+    const net = await api('GET', '/api/network');
+    if (!net.available) return;
+    holder.replaceChildren(...net.interfaces.map(i => {
+      const same = net.interfaces.find(o => o !== i && o.connected && i.connected && o.prefix === i.prefix && o.address.split('.').slice(0, 3).join() === i.address.split('.').slice(0, 3).join());
+      return h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, netName(i) + (i.type === 'wifi' && i.connection ? ` (${i.connection})` : '')),
+        h('p', { class: 'soft small' }, (i.connected ? `${i.address}, ${i.dhcp ? 'automatic' : 'fixed'}` : i.dhcp ? 'Not connected' : `Not connected, fixed address ${i.address}`) + (i.gateway ? `, gateway ${i.gateway}` : '')),
+        same && h('p', { class: 'missing small' }, `In the same network as ${netName(same)}. Data for controllers can then take the wrong one, so use only one of them.`),
+        !net.allowed && h('p', { class: 'missing small' }, 'Run the installer again to allow changes here.')),
+        button('Change', () => editNetwork(i, net), '', { disabled: !net.allowed, 'aria-label': `Change ${netName(i)}` }));
+    }));
+  });
+  return holder;
+}
 function remoteLine(s, save) {
   const r = s.remoteFalcon;
   const change = async (part, done) => { if (await save({ remoteFalcon: part }, done)) { render(); setTimeout(poll, 600); } };
@@ -600,6 +668,7 @@ function viewSettings() {
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'FPP MultiSync'), h('p', { class: 'soft small' }, s.multisyncForced ? 'Turned on by the command line.' : 'Keeps FPP players in remote mode in step with this one. Used from the next song.')),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.multisync, disabled: s.multisyncForced, onchange: e => save({ multisync: e.target.checked }, 'MultiSync saved') }), 'Send sync')),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Controllers'), h('p', { class: 'soft small' }, status ? `${count(status.outputs, 'output')}, ${status.channels.toLocaleString()} channels, ` + (s.fppOutputs ? 'sent by FPP Connect. Uploading xlights_networks.xml replaces them.' : 'from xlights_networks.xml') : '')), button('Upload new setup', () => $('chooser').click())),
+      networkLines(h('div', {})),
       status?.canSetClock && h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Clock'),
           h('p', { class: 'soft small' }, (s.clockSynchronised ? 'Kept right over the internet' : 'Not checked over the internet') + (s.timeZone ? `, time zone ${s.timeZone.replaceAll('_', ' ')}` : '') + '.')),
         button(s.clockSynchronised ? 'Use time zone of this device' : 'Set clock from this device', async () => { if (await setClock()) render(); })),

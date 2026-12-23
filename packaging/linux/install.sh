@@ -12,6 +12,7 @@ NAME=mini_light_player
 RUN_AS=lightplayer
 STATE=/var/lib/$NAME
 UNIT=/etc/systemd/system/$NAME.service
+POLKIT=/etc/polkit-1/rules.d/50-$NAME.rules
 PORT=80
 SHOW=$STATE/show
 BINARY=$(dirname "$0")/$NAME
@@ -30,7 +31,7 @@ while [ $# -gt 0 ]; do
             shift ;;
         --uninstall)
             systemctl disable --now $NAME 2>/dev/null || true
-            rm -f "$UNIT" /usr/local/bin/$NAME
+            rm -f "$UNIT" "$POLKIT" /usr/local/bin/$NAME
             systemctl daemon-reload
             echo "Removed. The show is still in $STATE."
             exit 0 ;;
@@ -93,6 +94,20 @@ Nice=-10
 [Install]
 WantedBy=multi-user.target
 UNIT_END
+
+# Lets the web interface change the address of the machine.
+if [ -d /etc/polkit-1/rules.d ]; then
+    cat > "$POLKIT" <<POLKIT_END
+polkit.addRule(function(action, subject) {
+    if (subject.user == "$RUN_AS" &&
+        (action.id == "org.freedesktop.NetworkManager.settings.modify.system" ||
+         action.id == "org.freedesktop.NetworkManager.network-control")) {
+        return polkit.Result.YES;
+    }
+});
+POLKIT_END
+    chmod 644 "$POLKIT"
+fi
 
 systemctl daemon-reload
 systemctl enable $NAME >/dev/null 2>&1

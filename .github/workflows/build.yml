@@ -159,12 +159,24 @@ jobs:
           path: mini_light_player-x86_64.AppImage
           if-no-files-found: error
 
+  # The archives with the installer, which an AppImage is no good for: it needs
+  # FUSE, and a service locked down like this one may not mount anything.
+  #
   # Built inside Debian 12, which is what Raspberry Pi OS Bookworm is made from,
   # so the binary runs there and on anything newer.
-  raspberry-pi:
-    name: linux arm64 (raspberry pi)
-    runs-on: ubuntu-24.04-arm
+  service:
+    name: linux ${{ matrix.arch }} service${{ matrix.arch == 'arm64' && ' (raspberry pi)' || '' }}
+    runs-on: ${{ matrix.runner }}
     container: debian:bookworm
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
 
     steps:
       - name: Install build dependencies
@@ -179,8 +191,8 @@ jobs:
         with:
           # The env context spells the workspace differently inside a container.
           path: .cpm-cache
-          key: cpm-arm64-${{ hashFiles('CMakeLists.txt') }}
-          restore-keys: cpm-arm64-
+          key: cpm-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: cpm-${{ matrix.arch }}-
 
       - name: Build
         shell: bash
@@ -199,17 +211,87 @@ jobs:
           cp build/mini_light_player packaging/linux/install.sh LICENSE README.md dist/mini_light_player/
           strip dist/mini_light_player/mini_light_player
           chmod +x dist/mini_light_player/install.sh
-          tar czf mini_light_player-linux-arm64.tar.gz -C dist mini_light_player
+          tar czf mini_light_player-linux-${{ matrix.arch }}.tar.gz -C dist mini_light_player
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mini_light_player-linux-arm64
-          path: mini_light_player-linux-arm64.tar.gz
+          name: mini_light_player-linux-${{ matrix.arch }}
+          path: mini_light_player-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
+
+  # The archive as someone downloads it, on a machine with a real systemd.
+  install:
+    name: install on ubuntu 24.04 ${{ matrix.arch }}
+    needs: service
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mini_light_player-linux-${{ matrix.arch }}
+
+      - name: Install, use, reinstall and remove
+        run: |
+          set -euxo pipefail
+          tar xzf mini_light_player-linux-${{ matrix.arch }}.tar.gz
+          cd mini_light_player
+          status() { curl -fsS --retry 5 --retry-connrefused http://localhost/api/status; }
+
+          sudo ./install.sh
+          status
+          curl -fsS -X POST -H 'X-Mini-Player: 1' -d '{"name":"Kept","items":[]}' http://localhost/api/playlists
+          test "$(systemctl show -p User --value mini_light_player)" = lightplayer
+
+          sudo ./install.sh
+          curl -fsS --retry 5 --retry-connrefused http://localhost/api/show | grep Kept
+          # It has to come back by itself.
+          sudo pkill -9 -f /usr/local/bin/mini_light_player
+          sleep 5
+          status
+
+          sudo ./install.sh --uninstall
+          ! curl -fsS http://localhost/api/status
+          sudo test -f /var/lib/mini_light_player/show/mini_light_player.json
+
+      - name: Service log
+        if: always()
+        run: sudo journalctl -u mini_light_player --no-pager | tail -60
+
+  ubuntu-26:
+    name: test on ubuntu 26.04
+    needs: service
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+
+    steps:
+      - name: Install Python
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 tzdata
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mini_light_player-linux-amd64
+
+      - name: End to end test
+        run: |
+          tar xzf mini_light_player-linux-amd64.tar.gz
+          python3 tests/web_test.py mini_light_player/mini_light_player
 
   release:
     name: publish release
-    needs: [windows, linux, raspberry-pi]
+    needs: [windows, linux, service, install, ubuntu-26]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -235,6 +317,7 @@ jobs:
           cp artifacts/mini_light_player-linux-x86_64-tui/mini_light_player-x86_64.AppImage \
              dist/mini_light_player-linux-x86_64-tui.AppImage
           cp artifacts/mini_light_player-linux-arm64/mini_light_player-linux-arm64.tar.gz dist/
+          cp artifacts/mini_light_player-linux-amd64/mini_light_player-linux-amd64.tar.gz dist/
 
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \

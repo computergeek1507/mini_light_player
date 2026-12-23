@@ -26,7 +26,7 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 
 On a Raspberry Pi use Raspberry Pi OS **Lite**, Bookworm or newer. The desktop version also works, but its sound server tends to hold on to the sound card.
 
-On a 64-bit Pi, download `mini_light_player-linux-arm64.tar.gz` from [releases](../../releases), then:
+On a 64-bit Pi, download `mini_light_player-linux-arm64.tar.gz` from [releases](../../releases), then as below. On a PC with Ubuntu, Kubuntu or Debian, use `mini_light_player-linux-amd64.tar.gz` instead.
 
 ```
 tar xzf mini_light_player-linux-arm64.tar.gz
@@ -36,9 +36,18 @@ sudo ./install.sh
 
 That installs a systemd service which starts at boot, and prints the address of the web interface. Run it again with a newer version to update; the show is left alone. `--port 8080` picks another port than 80, `--show /path` uses an existing show folder (the service user, `lightplayer`, needs write access to it) and `--uninstall` removes the service but not the show.
 
-On 32-bit Raspberry Pi OS or any other Linux, [build](#building) it on the machine first and pass the binary: `sudo packaging/linux/install.sh build/mini_light_player`. Building takes a while on a Pi and `cmake --build build -j1` avoids running out of memory on a 1 GB one.
+On 32-bit Raspberry Pi OS, [build](#building) it on the machine first and pass the binary: `sudo packaging/linux/install.sh build/mini_light_player`. Building takes a while on a Pi and `cmake --build build -j1` avoids running out of memory on a 1 GB one.
 
 `journalctl -u mini_light_player -f` follows the log. See [Clock](#clock) if the Pi has no internet connection.
+
+### Ubuntu and Kubuntu
+
+22.10 and newer work, including 26.04. On the desktop editions:
+
+- The service runs outside your login, so it cannot use the desktop's sound system. Under Settings, pick the sound card itself instead of *System default*, ideally one the desktop does not use.
+- Turn off automatic suspend in the power settings, or the show stops with the computer.
+
+On Ubuntu Server, install `libasound2t64` for sound. The network settings in the web interface need NetworkManager, which the desktop editions use and Ubuntu Server does not.
 
 ## Windows
 
@@ -91,6 +100,14 @@ On Linux and Raspberry Pi, a small I2C screen can show the address, what is play
 <img src="docs/images/oled.png" alt="Address, clock, song, playlist and progress on the OLED screen" width="384">
 
 Wire it to 3.3V, ground, SDA (pin 3) and SCL (pin 5) of the Pi, run the installer once with `--i2c`, and choose the type under Settings. If the picture is shifted by two columns, it is the other of the two chips.
+
+## Network settings
+
+On systems with NetworkManager, such as Raspberry Pi OS Bookworm and newer and desktop Ubuntu, Settings can switch Ethernet and Wi-Fi between DHCP and a fixed address.
+
+A change is a trial. Open the player at its new address and press **Keep** within two minutes, or the old settings come back. They also come back after a power cut in between.
+
+For an Ethernet port that only leads to controllers, use a fixed address and leave the gateway and DNS empty, so that internet traffic keeps using Wi-Fi. Joining a Wi-Fi network is not possible here, use `sudo nmtui` for that.
 
 ## Clock
 
@@ -175,7 +192,7 @@ This fetches [FTXUI](https://github.com/ArthurSonzogni/FTXUI) (MIT licensed, no 
 
 ## Prebuilt binaries
 
-Every push to `main` builds a Windows `.exe`, a Linux x86_64 AppImage and a Linux arm64 archive for the Raspberry Pi — see the [Actions tab](../../actions) for the latest build's artifacts. Pushing a `v*` tag additionally publishes them to a [GitHub release](../../releases):
+Every push to `main` builds a Windows `.exe`, a Linux x86_64 AppImage, and Linux archives with an installer for the Raspberry Pi (arm64) and PCs (amd64) — see the [Actions tab](../../actions) for the latest build's artifacts. Pushing a `v*` tag additionally publishes them to a [GitHub release](../../releases):
 
 ```
 git tag v0.1.0

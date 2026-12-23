@@ -3,6 +3,7 @@
 
 #include "FileLibrary.h"
 #include "FppDiscovery.h"
+#include "NetworkConfig.h"
 
 #include "../oled/OledDisplay.h"
 #include "../remote/RemoteFalcon.h"
@@ -64,6 +65,7 @@ private:
     void AddFppRoutes();
     void AddRemoteRoutes();
     void AddClockRoute();
+    void AddNetworkRoutes();
 
     // Throws if the file is not one to accept.
     void CheckUpload(std::string const& name, uint64_t size) const;
@@ -99,6 +101,7 @@ private:
     std::unique_ptr<FppDiscovery> m_discovery;
     OledDisplay m_oled;
     RemoteFalcon m_remote;
+    NetworkConfig m_network;
 
     std::unique_ptr<Impl> m_impl;
     std::thread m_thread;

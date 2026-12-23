@@ -224,6 +224,7 @@ WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mu
 	AddFppRoutes();
 	AddRemoteRoutes();
 	AddClockRoute();
+	AddNetworkRoutes();
 }
 
 WebServer::~WebServer()
@@ -542,6 +543,17 @@ json WebServer::Status() const
 		status["elapsedMs"] = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
 		status["durationMs"] = m_player.GetDurationMS();
 	}
+	if (auto const network = m_network.GetProgress(); network.Now != NetworkConfig::State::Idle || !network.Message.empty())
+	{
+		status["network"] = {
+			{ "state", network.Now == NetworkConfig::State::Applying ? "applying"
+				: network.Now == NetworkConfig::State::Trial ? "trial"
+				: network.Now == NetworkConfig::State::Undoing ? "undoing" : "idle" },
+			{ "interface", network.Interface },
+			{ "secondsLeft", network.SecondsLeft },
+			{ "message", network.Message },
+		};
+	}
 	if (m_settings.Remote.Enabled)
 	{
 		status["remoteFalcon"] = { { "text", m_remote.GetStatus() }, { "ok", m_remote.IsHealthy() } };
@@ -767,6 +779,71 @@ void WebServer::AddClockRoute()
 			SystemClock::UseZone(m_settings.TimeZone);
 			Require(SaveSettings(), "Could not write to the show folder. The time zone works until the player restarts.", 500);
 			Send(res, Status());
+		}));
+}
+
+void WebServer::AddNetworkRoutes()
+{
+	auto& server = m_impl->Server;
+
+	server.Get("/api/network", Guarded([this](auto const&, auto& res)
+		{
+			bool const available = NetworkConfig::IsAvailable();
+			json interfaces = json::array();
+			if (available)
+			{
+				for (auto const& entry : NetworkConfig::List())
+				{
+					interfaces.push_back({
+						{ "name", entry.Name },
+						{ "type", entry.Type },
+						{ "connection", entry.Connection },
+						{ "connected", entry.Connected },
+						{ "dhcp", entry.Settings.Dhcp },
+						{ "address", entry.Settings.Address },
+						{ "prefix", entry.Settings.Prefix },
+						{ "gateway", entry.Settings.Gateway },
+						{ "dns", entry.Settings.Dns },
+					});
+				}
+			}
+			Send(res, {
+				{ "available", available },
+				{ "allowed", available && NetworkConfig::IsAllowed() },
+				{ "hostname", m_identity.HostName },
+				{ "interfaces", interfaces },
+			});
+		}));
+
+	server.Put("/api/network", Guarded([this](auto const& req, auto& res)
+		{
+			json const body = json::parse(req.body);
+			NetworkSettings settings;
+			settings.Dhcp = body.at("dhcp").template get<bool>();
+			if (!settings.Dhcp)
+			{
+				settings.Address = body.at("address").template get<std::string>();
+				settings.Prefix = body.at("prefix").template get<int>();
+				settings.Gateway = body.value("gateway", std::string());
+				settings.Dns = body.value("dns", std::vector<std::string>{});
+			}
+			std::string const problem = m_network.Apply(body.at("interface").template get<std::string>(), settings);
+			Require(problem.empty(), problem, 409);
+			Send(res, json::object());
+		}));
+
+	server.Post("/api/network/keep", Guarded([this](auto const&, auto& res)
+		{
+			std::string const problem = m_network.Keep();
+			Require(problem.empty(), problem, 409);
+			Send(res, json::object());
+		}));
+
+	// Also dismisses the message about a change that did not work out.
+	server.Post("/api/network/undo", Guarded([this](auto const&, auto& res)
+		{
+			m_network.Undo();
+			Send(res, json::object());
 		}));
 }
 
