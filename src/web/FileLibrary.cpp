@@ -144,7 +144,13 @@ std::vector<ShowFile> FileLibrary::List()
 	m_cache = std::move(cache);
 
 	std::sort(files.begin(), files.end(),
-		[](auto const& a, auto const& b) { return Lower(a.Name) < Lower(b.Name); });
+		[](auto const& a, auto const& b)
+		{
+			// The newest of several with one name first, as that is the one
+			// found when only the name is known, such as in remote mode.
+			std::string const nameA = Lower(a.Name), nameB = Lower(b.Name);
+			return nameA != nameB ? nameA < nameB : a.Modified != b.Modified ? a.Modified > b.Modified : a.Path < b.Path;
+		});
 	return files;
 }
 

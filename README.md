@@ -75,7 +75,7 @@ What FPP Connect sends is kept in `co-universes.json`, FPP's own format, and rep
 Set *Mode* to *Remote* under Settings, and the player plays whatever an FPP player plays, in step with it. The main player can also be another mini_light_player.
 
 - On the main FPP, turn on MultiSync. On a mini_light_player, that is *FPP MultiSync* under Settings.
-- Put the same sequences on this player, under the same names. FPP Connect sees that it is a remote and leaves the audio out. If one is missing, the web interface names it.
+- Put the same sequences on this player, under the same names. If several folders here hold one of that name, the newest plays. FPP Connect sees that it is a remote and leaves the audio out. If one is missing, the web interface names it.
 - Set up this player's own controllers here, with FPP Connect or `xlights_networks.xml`.
 
 It plays lights only, no sound or video. Its own playlists, schedule and Remote Falcon are off in this mode. A remote that is switched on during a sequence joins in, and if the main player disappears, the sequence runs to its end. Both must be on the same network, and Wi-Fi may delay or drop MultiSync packets, so a cable is better.

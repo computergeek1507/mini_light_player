@@ -765,6 +765,22 @@ def fpp_remote(folder):
     wait(lambda s: not s["playing"], "the stop")
     assert ddp.drain()[-1] == 0, "no blackout"
 
+    # Of two with one name, the newest plays. The list tells them apart.
+    os.makedirs(os.path.join(folder, "2025"))
+    twin = os.path.join(folder, "2025", "Short.fseq")
+    with open(twin, "wb") as f:
+        f.write(fseq(2, value=77))
+    for age, length in ((-1000, 1000), (1000, 2000)):
+        os.utime(twin, (time.time() + age,) * 2)
+        listed = [f["path"] for f in call("GET", "/api/files") if f["name"] == "Short.fseq"]
+        assert sorted(listed) == ["2025/Short.fseq", "sequences/Short.fseq"], listed
+        master.send(0, "Short.fseq")
+        wait(lambda s: s["playing"], "one of them")
+        assert status()["durationMs"] == length, status()
+        master.send(1, "Short.fseq")
+        wait(lambda s: not s["playing"], "the stop")
+    os.remove(twin)
+
     # Switched on during a sequence. The name need not be terminated.
     master.send(2, "Long.fseq", 200, 5.0, end=b"")
     off = master.play("Long.fseq", ddp, 200, 2)

@@ -215,6 +215,10 @@ const findFile = (ref, kind) => {
   const of = files.filter(f => f.kind === kind);
   return of.find(f => f.path === path) || of.find(f => f.name === base(path));
 };
+// xLights shows often hold the same name in several folders, one per year.
+const folderOf = f => f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : 'top folder';
+const twins = f => files.some(o => o !== f && o.kind === f.kind && o.name.toLowerCase() === f.name.toLowerCase());
+const fullName = f => twins(f) ? `${f.name} in ${folderOf(f)}` : f.name;
 const fileOf = item => findFile(item.seq, 'sequence');
 const audioOf = item => { const want = item.media || fileOf(item)?.media; return want ? { want: base(want), file: findFile(want, 'audio') } : null; };
 
@@ -347,9 +351,9 @@ function renamePlaylist(list) {
 function addSequences(list) {
   const available = files.filter(f => f.kind === 'sequence');
   const boxes = available.map(f => ({ f, box: h('input', { type: 'checkbox' }) }));
-  const rows = boxes.map(({ f, box }) => h('label', { class: 'check' }, box, h('span', {}, stem(f.name) + ' ', h('span', { class: 'soft small' }, clip(f.durationMs)))));
+  const rows = boxes.map(({ f, box }) => h('label', { class: 'check' }, box, h('span', {}, stem(f.name) + ' ', h('span', { class: 'soft small' }, clip(f.durationMs)), h('div', { class: 'soft small' }, folderOf(f)))));
   const search = h('input', { type: 'search', class: 'field-in', placeholder: 'Find a sequence', 'aria-label': 'Find a sequence',
-    oninput: () => rows.forEach((row, i) => row.hidden = !available[i].name.toLowerCase().includes(search.value.toLowerCase())) });
+    oninput: () => rows.forEach((row, i) => row.hidden = !available[i].path.toLowerCase().includes(search.value.toLowerCase())) });
   openDialog('Add sequences to ' + list.name, h('div', {}, search, h('div', { class: 'choices' }, rows)), 'Add to playlist', () => {
     const picked = boxes.filter(b => b.box.checked).map(b => ({ seq: b.f.path, media: '' }));
     return picked.length ? savePlaylist(list.name, { name: list.name, items: [...list.items, ...picked] }) : false;
@@ -358,7 +362,7 @@ function addSequences(list) {
 function chooseAudio(list, index) {
   const item = list.items[index], recorded = fileOf(item)?.media;
   const current = item.media ? findFile(item.media, 'audio')?.path ?? item.media : '';
-  const options = files.filter(f => f.kind === 'audio').map(f => h('option', { value: f.path }, f.name));
+  const options = files.filter(f => f.kind === 'audio').map(f => h('option', { value: f.path }, fullName(f)));
   if (current && !options.some(o => o.value === current)) options.push(h('option', { value: current }, base(current) + ' (missing)'));
   const select = h('select', {}, h('option', { value: '' }, recorded ? `Set by the sequence: ${recorded}` : 'Set by the sequence: none'), options);
   select.value = current;
@@ -382,6 +386,7 @@ function viewPlaylists() {
     const file = fileOf(item), audio = audioOf(item), name = stem(item.seq);
     return h('li', { 'data-item': list.name + '/' + i },
       h('div', { class: 'what' }, h('strong', {}, name), ' ', file && h('span', { class: 'soft small' }, clip(file.durationMs)),
+        file && twins(file) && h('div', { class: 'soft small' }, 'From ' + folderOf(file)),
         h('div', { class: 'small ' + (!file || (audio && !audio.file) ? 'missing' : 'soft') },
           !file ? `${base(item.seq)} is not in the show folder` : !audio ? 'No audio' : audio.file ? audio.file.name : `${audio.want} is not uploaded, plays without sound`)),
       h('div', { class: 'row-actions' },
@@ -517,7 +522,7 @@ addEventListener('drop', e => { e.preventDefault(); document.querySelector('.dro
 
 function deleteFile(f) {
   const users = show.playlists.filter(p => p.items.some(it => (f.kind === 'sequence' ? fileOf(it) : audioOf(it)?.file) === f)).map(p => p.name);
-  openDialog(`Delete ${f.name}?`, h('p', {}, users.length ? `It is used in ${users.join(', ')}. This cannot be undone.` : 'This cannot be undone.'), 'Delete file', async () => {
+  openDialog(`Delete ${fullName(f)}?`, h('p', {}, users.length ? `It is used in ${users.join(', ')}. This cannot be undone.` : 'This cannot be undone.'), 'Delete file', async () => {
     if (!await attempt(() => api('DELETE', '/api/files?path=' + encodeURIComponent(f.path)), 'File deleted')) return false;
     await refresh();
   }, true);
@@ -526,11 +531,11 @@ function viewFiles() {
   const row = f => {
     const audio = f.kind === 'sequence' && f.media ? findFile(f.media, 'audio') : null;
     const facts = f.kind === 'sequence' ? `${clip(f.durationMs)}, ${f.channels.toLocaleString()} channels, ${bytes(f.size)}` : bytes(f.size);
-    return h('li', {}, h('div', { class: 'what' }, h('strong', {}, f.name), h('div', { class: 'soft small' }, facts),
+    return h('li', {}, h('div', { class: 'what' }, h('strong', {}, f.name), h('div', { class: 'soft small' }, folderOf(f)), h('div', { class: 'soft small' }, facts),
         f.kind === 'sequence' && f.media && !audio && h('div', { class: 'missing small' }, `Needs ${f.media}, which is not uploaded`)),
       h('div', { class: 'row-actions' },
-        f.kind === 'sequence' && button('Play', () => command('/api/play', { sequence: f.path }), '', { 'aria-label': 'Play ' + f.name }),
-        button('Delete', () => deleteFile(f), 'bad', { 'aria-label': 'Delete ' + f.name })));
+        f.kind === 'sequence' && button('Play', () => command('/api/play', { sequence: f.path }), '', { 'aria-label': 'Play ' + fullName(f) }),
+        button('Delete', () => deleteFile(f), 'bad', { 'aria-label': 'Delete ' + fullName(f) })));
   };
   const section = (title, kind, none) => {
     const some = files.filter(f => f.kind === kind);

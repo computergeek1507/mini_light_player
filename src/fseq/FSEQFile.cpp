@@ -100,7 +100,9 @@ template<typename... Args> static void LogDebug(int i, const char *fmt, Args... 
     auto fseq_logger_base = spdlog::get(FSEQ_LOGGER_NAME);
     if (!fseq_logger_base) return;
     char buf[256];
-    fseq_logger_base->debug(fmt::sprintf(TrimNewline(fmt, buf, sizeof(buf)), args...));
+    // A dozen lines per file, for every file of a show when listing it.
+    if (!fseq_logger_base->should_log(spdlog::level::trace)) return;
+    fseq_logger_base->trace(fmt::sprintf(TrimNewline(fmt, buf, sizeof(buf)), args...));
 }
 #define VB_SEQUENCE 1
 #define VB_ALL 0
