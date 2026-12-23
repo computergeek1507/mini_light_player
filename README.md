@@ -4,6 +4,12 @@
 
 A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence files. It is a player only, for a Raspberry Pi, a Linux box or a Windows PC: upload sequences in a browser, arrange them into playlists, and schedule them. It reads a show folder's `xlights_networks.xml`, streams sequence data to E1.31, Art-Net and DDP controllers over UDP, and plays the matching audio track in sync. No Qt, no desktop needed — meant to sit on a Pi or a spare box near the controllers and just run the show.
 
+![The web interface with a playlist running](docs/images/playlists.png)
+
+| Schedule | Files | Remote Falcon |
+| --- | --- | --- |
+| ![Schedules on a phone](docs/images/phone-schedule.png) | ![Uploaded sequences on a phone](docs/images/phone-files.png) | ![Remote Falcon settings on a phone](docs/images/phone-settings.png) |
+
 ## Features
 
 - **FPP Connect** — xLights can send sequences, audio, controllers and playlists straight to it.
@@ -80,7 +86,9 @@ The port names in that file are those of the computer xLights runs on. Under Set
 
 ## OLED status screen
 
-On Linux and Raspberry Pi, a small I2C screen can show the address, what is playing and what is next. SSD1306 (128x64 and 128x32) and SH1106 (128x64) are supported.
+On Linux and Raspberry Pi, a small I2C screen can show the address, what is playing and what is next. SSD1306 (128x64 and 128x32) and SH1106 (128x64) are supported. This is a rendering of what the 128x64 ones show:
+
+<img src="docs/images/oled.png" alt="Address, clock, song, playlist and progress on the OLED screen" width="384">
 
 Wire it to 3.3V, ground, SDA (pin 3) and SCL (pin 5) of the Pi, run the installer once with `--i2c`, and choose the type under Settings. If the picture is shifted by two columns, it is the other of the two chips.
 
