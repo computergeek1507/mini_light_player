@@ -638,7 +638,7 @@ void PlayListManager::StopPlaying()
 
 void PlayListManager::CheckSchedule()
 {
-	if (m_status != PlaybackStatus::Stopped || std::chrono::steady_clock::now() < m_retryAt)
+	if (m_suspended || m_status != PlaybackStatus::Stopped || std::chrono::steady_clock::now() < m_retryAt)
 	{
 		return;
 	}

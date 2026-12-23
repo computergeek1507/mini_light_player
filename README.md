@@ -18,7 +18,7 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 - Reads xLights `xlights_networks.xml` and drives **E1.31 (sACN)**, **Art-Net** and **DDP** outputs, splitting a single network row across multiple universes when it needs more than 512 channels.
 - Plays **musical sequences** (`.fseq` + audio) with the light data locked to the audio playback position, and **animation sequences** (`.fseq` alone) on a steady wall-clock timer.
 - Reads and writes `mini_light_player.json` playlists and day/time schedules, so the player can run unattended and pick up a show automatically at the scheduled time. `scottplayer.json`, the name the original Qt player used, is also recognized for shows that already have one.
-- Can act as an **FPP multisync** master, broadcasting start/sync/stop packets to remote FPP players on the network.
+- Can act as an **FPP multisync** master, broadcasting start/sync/stop packets to remote FPP players on the network, or as a **remote** that follows one.
 - Optional live terminal dashboard (`--tui`, in builds compiled with `-DMINIPLAYER_ENABLE_TUI=ON`) showing what's playing, progress, the active schedule and a log tail.
 - Sends a blackout frame and handles Ctrl+C cleanly, so stopping the player doesn't leave props stuck lit on the last frame shown.
 
@@ -66,9 +66,19 @@ xLights sees the player as an FPP, so *Tools > FPP Connect* can fill it directly
 - **Playlist** adds the sequences to a playlist here.
 - *Models* and *Controller* uploads are for FPP hardware and overlays, which this player does not have. Leave them off.
 
-If the player does not show up, use *Add FPP* with its address. FPP Connect assumes port 80, and only newer versions of xLights find a player on another port, so prefer port 80. The player reports itself as FPP 9.5 in player mode.
+If the player does not show up, use *Add FPP* with its address. FPP Connect assumes port 80, and only newer versions of xLights find a player on another port, so prefer port 80. The player reports itself as FPP 9.5.
 
 What FPP Connect sends is kept in `co-universes.json`, FPP's own format, and replaces the network controllers of `xlights_networks.xml`. The same file from an existing FPP can be uploaded on the Files page. Uploading `xlights_networks.xml` there goes back to that one.
+
+## FPP remote mode
+
+Set *Mode* to *Remote* under Settings, and the player plays whatever an FPP player plays, in step with it. The main player can also be another mini_light_player.
+
+- On the main FPP, turn on MultiSync. On a mini_light_player, that is *FPP MultiSync* under Settings.
+- Put the same sequences on this player, under the same names. FPP Connect sees that it is a remote and leaves the audio out. If one is missing, the web interface names it.
+- Set up this player's own controllers here, with FPP Connect or `xlights_networks.xml`.
+
+It plays lights only, no sound or video. Its own playlists, schedule and Remote Falcon are off in this mode. A remote that is switched on during a sequence joins in, and if the main player disappears, the sequence runs to its end. Both must be on the same network, and Wi-Fi may delay or drop MultiSync packets, so a cable is better.
 
 ## Remote Falcon
 
@@ -241,7 +251,7 @@ An end time earlier than the start time is treated as running past midnight.
 - Serial output covers DMX, OpenDMX and Renard; other serial types are skipped. So are KiNet and Twinkly.
 - Audio is mp3, wav or flac. There is no video.
 - Art-Net broadcast/multicast discovery isn't supported; unicast Art-Net works normally.
-- FPP multisync only sends to the standard multicast group; there's no unicast target list.
+- FPP multisync only sends to the standard multicast group; there's no unicast target list. As a remote it receives both, but does not take FPP commands.
 
 ## License
 

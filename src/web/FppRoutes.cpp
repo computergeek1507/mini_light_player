@@ -80,13 +80,13 @@ json WebServer::FppSystemInfo() const
 		{ "HostDescription", std::string("Mini Light Player ") + PROJECT_VER },
 		{ "Platform", Platform() },
 		{ "Variant", m_identity.Model },
-		{ "Mode", "player" },
+		{ "Mode", m_settings.Follow ? "remote" : "player" },
 		{ "Version", kFppVersion },
 		{ "majorVersion", kFppMajor },
 		{ "minorVersion", kFppMinor },
 		{ "typeId", kFppTypeId },
 		{ "uuid", m_identity.Uuid },
-		{ "multisync", m_settings.Multisync || m_forceMultisync },
+		{ "multisync", (m_settings.Multisync || m_forceMultisync) && !m_settings.Follow },
 		{ "channelRanges", m_player.GetChannelRanges() },
 	};
 }
@@ -117,24 +117,35 @@ void WebServer::AddFppRoutes()
 			self["type"] = self["Platform"];
 			self["model"] = self["Variant"];
 			self["version"] = self["Version"];
-			self["fppModeString"] = "player";
+			self["fppModeString"] = self["Mode"];
 			self["local"] = 1;
 			self["port"] = m_identity.WebPort;
 			Send(res, { { "systems", json::array({ self }) } });
 		}));
 
-	server.Get("/api/fppd/status", Guarded([this](auto const&, auto& res)
+	// The second is what an FPP asks its remotes for on its MultiSync page.
+	auto const fppStatus = Guarded([this](auto const&, auto& res)
 		{
 			std::lock_guard const lock(m_mutex);
 			bool const playing = m_player.IsPlaying();
+			uint64_t const elapsed = playing ? static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS() / 1000 : 0;
+			uint64_t const total = playing ? m_player.GetDurationMS() / 1000 : 0;
 			Send(res, {
 				{ "fppd", "running" },
-				{ "mode_name", "player" },
+				{ "mode", m_settings.Follow ? 8 : 2 },
+				{ "mode_name", m_settings.Follow ? "remote" : "player" },
 				{ "status", playing ? 1 : 0 },
 				{ "status_name", playing ? "playing" : "idle" },
 				{ "current_sequence", playing ? m_player.GetSequenceName() : std::string() },
+				{ "sequence_filename", playing ? m_player.GetSequenceName() : std::string() },
+				{ "current_playlist", { { "playlist", m_playlists.GetPlayingName() } } },
+				{ "seconds_played", std::to_string(elapsed) },
+				{ "seconds_remaining", std::to_string(total - std::min(elapsed, total)) },
+				{ "advancedView", FppSystemInfo() },
 			});
-		}));
+		});
+	server.Get("/api/fppd/status", fppStatus);
+	server.Get("/api/system/status", fppStatus);
 
 	// There is no fppd to restart: outputs are picked up when they arrive.
 	auto const nothing = Guarded([](auto const&, auto& res) { Send(res, { { "Status", "OK" } }); });

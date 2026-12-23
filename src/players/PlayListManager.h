@@ -94,6 +94,9 @@ public:
     // Different for every sequence started.
     [[nodiscard]] uint64_t GetPlayId() const { return m_playId; }
 
+    // In remote mode another player decides, so nothing starts from here.
+    void SetSuspended(bool suspended) { m_suspended = suspended; }
+
     void ResumeSchedule() { m_heldSchedule.clear(); }
     [[nodiscard]] bool IsScheduleHeld() const { return !m_heldSchedule.empty(); }
 
@@ -169,6 +172,7 @@ private:
     size_t m_manualNext{ 0 };
     bool m_manualRepeat{ false };
 
+    bool m_suspended{ false };
     std::deque<PlayListItem> m_queue;
     bool m_queuedPlaying{ false };
     uint64_t m_playId{ 0 };

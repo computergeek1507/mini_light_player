@@ -681,8 +681,140 @@ def network(folder):
     assert "network" not in status()
 
 
+class FakeMaster:
+    """An FPP with MultiSync on, playing sequences of 25 ms frames."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def send(self, action, name, frame=0, seconds=0.0, kind=0, end=b"\0"):
+        data = struct.pack("<BBIf", action, kind, frame, seconds) + name.encode() + end
+        self.sock.sendto(b"FPPD\x01" + struct.pack("<H", len(data)) + data, ("127.0.0.1", 32320))
+
+    def play(self, name, ddp, first, seconds, delays=(0,)):
+        """Syncs every 10 frames, and returns how far off each frame here was, in ms."""
+        zero = time.perf_counter() - first * 0.025
+        frame, late, off = first, 0, []
+        ddp.drain()
+        while (now := time.perf_counter() - zero) < first * 0.025 + seconds:
+            if now >= frame * 0.025 + delays[late % len(delays)]:
+                self.send(2, name, frame, frame * 0.025)
+                frame, late = frame + 10, late + 1
+            now = time.perf_counter() - zero
+            for value in ddp.drain():
+                # Frames hold their number modulo 255, plus one.
+                error = (now / 0.025 - (value - 1)) % 255
+                off.append((error - 255 if error > 127 else error) * 25)
+            time.sleep(0.001)
+        return off
+
+
+def fpp_remote(folder):
+    ddp, master = Ddp(), FakeMaster()
+    upload("xlights_networks.xml", NETWORKS)
+    upload("Long.fseq", fseq(20, media="Song.wav"))
+    upload("Song.wav", tone(os.path.join(os.path.dirname(folder), "song.wav"), 20))
+    upload("Short.fseq", fseq(1))
+
+    # A player does not listen.
+    master.send(0, "Long.fseq")
+    time.sleep(0.5)
+    assert not status()["playing"]
+
+    call("PUT", "/api/settings", {"follow": True})
+    assert status()["mode"] == "remote" and not status()["playing"]
+    assert call("GET", "/api/system/info")["Mode"] == "remote"
+    assert call("GET", "/api/system/status")["mode_name"] == "remote"
+    call("POST", "/api/play", {"sequence": "sequences/Short.fseq"}, expect=409)
+
+    # Nor does its own schedule run.
+    now, hour = datetime.datetime.now(), datetime.timedelta(hours=1)
+    call("POST", "/api/playlists", {"original": "", "name": "Show", "items": [{"seq": "sequences/Short.fseq", "media": ""}]})
+    call("PUT", "/api/schedules", [schedule("Show", now - hour, now + hour)])
+    time.sleep(1)
+    assert not status()["playing"]
+
+    close = lambda off, limit: sorted(abs(e) for e in off)[len(off) * 9 // 10] < limit
+    slack = float(os.environ.get("TEST_SLACK", "1"))
+
+    # From the start, without the music.
+    master.send(3, "Long.fseq")
+    master.send(0, "Long.fseq")
+    off = master.play("Long.fseq", ddp, 0, 3)
+    assert len(off) > 100 and close(off, 40 * slack), off
+    now = status()
+    assert now["playing"] and now["master"] == "127.0.0.1" and not now["media"], now
+    call("POST", "/api/stop", {}, expect=409)
+
+    # The other player jumps, some packets come late, others not at all.
+    off = master.play("Long.fseq", ddp, 400, 4, delays=(0.012, 0, 0.03, 0.004))
+    assert close(off[20:], 40 * slack), off
+    ddp.drain()
+    time.sleep(1)
+    assert len(ddp.drain()) > 30, "stopped with the packets"
+
+    # Stopping something else is not for us, stopping this is, also twice.
+    master.send(1, "Short.fseq")
+    time.sleep(0.3)
+    assert status()["playing"]
+    master.send(1, "Long.fseq")
+    master.send(1, "Long.fseq")
+    wait(lambda s: not s["playing"], "the stop")
+    assert ddp.drain()[-1] == 0, "no blackout"
+
+    # Switched on during a sequence. The name need not be terminated.
+    master.send(2, "Long.fseq", 200, 5.0, end=b"")
+    off = master.play("Long.fseq", ddp, 200, 2)
+    assert close(off[5:], 40 * slack), off
+
+    # The next one follows without a stop, ends by itself, and stays ended.
+    master.send(0, "Short.fseq")
+    wait(lambda s: s.get("sequence") == "Short.fseq", "the next sequence")
+    wait(lambda s: not s["playing"], "the end")
+    master.send(2, "Short.fseq", 38, 0.95)
+    time.sleep(0.3)
+    assert not status()["playing"]
+    # Played again.
+    master.send(0, "Short.fseq")
+    wait(lambda s: s["playing"], "the repeat")
+
+    # Not here, then sent here while it plays.
+    master.send(0, "Other.fseq")
+    wait(lambda s: "Other.fseq, which is not on this player" in s["message"], "the message")
+    assert not status()["playing"]
+    upload("Other.fseq", fseq(20))
+    end = time.time() + 8
+    while not status()["playing"]:
+        assert time.time() < end, status()
+        master.send(2, "Other.fseq", 40, 1.0)
+        time.sleep(0.25)
+    assert not status()["message"], status()
+
+    # Nonsense, media and names that lead elsewhere.
+    for junk in (b"FPPD\x01", b"FPPD\x01\0\0", b"FPPD\x01\x0a\0" + bytes(10), b"FPPD\x01\x0b\0" + bytes(11), b"x" * 1400):
+        master.sock.sendto(junk, ("127.0.0.1", 32320))
+    master.send(1, "Other.wav", kind=1)
+    master.send(2, "Other.fseq", 1 << 31, float("nan"))
+    master.send(2, "Other.fseq", 0, float("inf"))
+    master.send(2, "Other.fseq", 0, -5.0)
+    time.sleep(0.3)
+    assert status()["playing"] and status()["sequence"] == "Other.fseq", status()
+    master.send(0, "../../etc/passwd")
+    wait(lambda s: "passwd, which is not on this player" in s["message"], "the refusal")
+
+    # Back to a player: stops, and runs its own schedule again.
+    master.send(0, "Long.fseq")
+    wait(lambda s: s["playing"], "the sequence")
+    call("PUT", "/api/settings", {"follow": False})
+    wait(lambda s: s["playing"], "the schedule")
+    master.send(0, "Long.fseq")
+    time.sleep(0.3)
+    now = status()
+    assert now["mode"] == "schedule" and now.get("sequence") != "Long.fseq", now
+
+
 def main():
-    for scenario in (web_interface, xlights_and_serial, remote_falcon, network):
+    for scenario in (web_interface, xlights_and_serial, remote_falcon, network, fpp_remote):
         run(scenario)
         print(scenario.__name__, "ok")
 

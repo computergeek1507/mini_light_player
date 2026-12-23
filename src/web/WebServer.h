@@ -3,6 +3,7 @@
 
 #include "FileLibrary.h"
 #include "FppDiscovery.h"
+#include "MultisyncFollower.h"
 #include "NetworkConfig.h"
 
 #include "../oled/OledDisplay.h"
@@ -29,6 +30,9 @@ struct PlayerSettings
     std::string AudioDevice; // empty for the system default
     int Volume{ 100 };
     bool Multisync{ false };
+
+    // Remote mode: follow another player instead of the own schedule.
+    bool Follow{ false };
 
     // Generated once. How xLights recognises this player at a new address.
     std::string Uuid;
@@ -74,6 +78,8 @@ private:
     [[nodiscard]] OledContent GetOledContent();
 
     [[nodiscard]] RemoteFalcon::Hooks MakeRemoteHooks();
+    // Off in remote mode, where viewers have nothing to choose.
+    [[nodiscard]] RemoteFalconSettings ActiveRemote() const;
     [[nodiscard]] nlohmann::json RemoteToJson() const;
     // Throws if they make no sense. A token is only kept for the address it
     // was entered for.
@@ -98,6 +104,7 @@ private:
     PlayerSettings m_settings;
     FileLibrary m_files;
     FppIdentity m_identity;
+    MultisyncFollower m_follower;
     std::unique_ptr<FppDiscovery> m_discovery;
     OledDisplay m_oled;
     RemoteFalcon m_remote;

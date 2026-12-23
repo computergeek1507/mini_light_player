@@ -56,6 +56,20 @@ void SequencePlayer::ReloadOutputs()
 bool SequencePlayer::LoadSequence(std::string const& sequencePath, std::string const& mediaPath)
 {
 	StopSequence();
+	m_following = false;
+	return Load(sequencePath, mediaPath);
+}
+
+bool SequencePlayer::FollowSequence(std::string const& sequencePath, std::chrono::steady_clock::time_point zero)
+{
+	StopSequence();
+	m_following = true;
+	SetMasterZero(zero);
+	return Load(sequencePath, std::string());
+}
+
+bool SequencePlayer::Load(std::string const& sequencePath, std::string const& mediaPath)
+{
 	m_lastError.clear();
 
 	if (m_reloadOutputs)
@@ -72,6 +86,11 @@ bool SequencePlayer::LoadSequence(std::string const& sequencePath, std::string c
 	}
 
 	m_seqFileName = std::filesystem::path( sequencePath ).filename().string();
+
+	if (m_following)
+	{
+		m_mediaFile.clear();
+	}
 
 	// An explicit media path wins over the one recorded inside the fseq.
 	if(!mediaPath.empty())
@@ -174,6 +193,18 @@ void SequencePlayer::PlaybackLoop()
 	uint64_t lastAudioMS{ 0 };
 	auto lastAudioMove = start;
 
+	// When following, frame 0 is steered towards where the master has it by a
+	// tenth of a frame at a time, which nobody sees, and only jumps when the
+	// master did.
+	auto zero = std::chrono::steady_clock::time_point(std::chrono::microseconds(m_masterZero));
+	auto const steer = [&]
+		{
+			std::chrono::steady_clock::time_point const target{ std::chrono::microseconds(m_masterZero) };
+			auto const error = std::chrono::duration_cast<std::chrono::microseconds>(target - zero);
+			std::chrono::microseconds const limit = step;
+			zero = std::chrono::abs(error) > 3 * limit ? target : zero + std::clamp(error, -limit / 10, limit / 10);
+		};
+
 	while (m_playing)
 	{
 		uint64_t elapsedMS{ 0 };
@@ -200,6 +231,12 @@ void SequencePlayer::PlaybackLoop()
 				m_audio->RequestReopen();
 				break;
 			}
+		}
+		else if (m_following)
+		{
+			steer();
+			auto const position = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - zero).count();
+			elapsedMS = static_cast<uint64_t>(std::max<int64_t>(0, position));
 		}
 		else
 		{
@@ -234,6 +271,10 @@ void SequencePlayer::PlaybackLoop()
 		{
 			// Poll faster than the frame rate so we land close to each boundary.
 			std::this_thread::sleep_for(std::min(step / 2, std::chrono::milliseconds(10)));
+		}
+		else if (m_following)
+		{
+			std::this_thread::sleep_until(std::min(zero + step * (frame + 1), clock::now() + step));
 		}
 		else
 		{

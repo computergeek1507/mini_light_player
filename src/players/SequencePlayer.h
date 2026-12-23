@@ -48,6 +48,16 @@ public:
     // Returns false, with the reason in GetLastError(), if it did not start.
     bool LoadSequence(std::string const& sequencePath, std::string const& mediaPath = std::string());
 
+    // Plays a sequence without its audio, in step with a player elsewhere.
+    // zero is when that one was at its first frame.
+    bool FollowSequence(std::string const& sequencePath, std::chrono::steady_clock::time_point zero);
+
+    // Corrects it. Safe from any thread while playing.
+    void SetMasterZero(std::chrono::steady_clock::time_point zero)
+    {
+        m_masterZero = std::chrono::duration_cast<std::chrono::microseconds>(zero.time_since_epoch()).count();
+    }
+
     // Stops playback and blocks until the playback thread has finished.
     void StopSequence();
 
@@ -91,6 +101,7 @@ public:
     [[nodiscard]] size_t GetOutputCount() const { return m_outputManager ? m_outputManager->GetOutputCount() : 0; }
 
 private:
+    bool Load(std::string const& sequencePath, std::string const& mediaPath);
     bool PlaySequence();
     bool LoadSeqFile(std::string const& sequencePath);
 
@@ -114,6 +125,8 @@ private:
     std::string m_lastError;
     bool m_multisync{ false };
     bool m_reloadOutputs{ false };
+    bool m_following{ false };
+    std::atomic<int64_t> m_masterZero{ 0 }; // microseconds of the steady clock
     bool m_fppOutputs{ false };
     std::map<std::string, std::string> m_serialPorts;
     uint32_t m_seqMSDuration{0};

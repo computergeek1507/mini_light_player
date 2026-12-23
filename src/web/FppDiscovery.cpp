@@ -23,7 +23,12 @@ namespace
 	constexpr uint16_t kControlPort = 32320;
 	constexpr char const* kMulticastGroup = "239.70.80.80";
 	constexpr uint8_t kPacketPing = 0x04;
+	constexpr uint8_t kPacketSync = 0x01;
 	constexpr uint8_t kModePlayer = 0x02;
+	constexpr uint8_t kModeRemote = 0x08;
+
+	// An FPP forgets players it has not heard from in two hours.
+	constexpr auto kAnnounceEvery = std::chrono::minutes(30);
 
 	// Offsets as laid out by MultiSync::CreatePingPacket() in FPP, counted from
 	// the end of the 7 byte control header. Strings are NUL padded.
@@ -48,8 +53,16 @@ namespace
 	}
 }
 
-FppDiscovery::FppDiscovery(FppIdentity identity) :
-	m_identity(std::move(identity)), m_logger(spdlog::get("miniplayer"))
+void FppDiscovery::SetRemote(bool remote)
+{
+	if (m_remote.exchange(remote) != remote)
+	{
+		m_announce = true;
+	}
+}
+
+FppDiscovery::FppDiscovery(FppIdentity identity, SyncHandler onSync) :
+	m_identity(std::move(identity)), m_onSync(std::move(onSync)), m_logger(spdlog::get("miniplayer"))
 {
 }
 
@@ -62,7 +75,7 @@ FppDiscovery::~FppDiscovery()
 	}
 }
 
-std::vector<uint8_t> FppDiscovery::MakePing(FppIdentity const& identity, std::string const& address)
+std::vector<uint8_t> FppDiscovery::MakePing(FppIdentity const& identity, std::string const& address, bool remote)
 {
 	std::vector<uint8_t> packet(kHeader + kPingV5Length, 0);
 	memcpy(packet.data(), "FPPD", 4);
@@ -81,7 +94,7 @@ std::vector<uint8_t> FppDiscovery::MakePing(FppIdentity const& identity, std::st
 	body[2] = kFppTypeId;
 	body[4] = kFppMajor;
 	body[6] = kFppMinor;
-	body[7] = kModePlayer;
+	body[7] = remote ? kModeRemote : kModePlayer;
 
 	unsigned a{ 0 }, b{ 0 }, c{ 0 }, d{ 0 };
 	if (std::sscanf(address.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) == 4)
@@ -129,6 +142,26 @@ void FppDiscovery::Listen(uintptr_t sock)
 {
 	std::vector<std::string> joined;
 	auto nextJoin = std::chrono::steady_clock::now();
+	auto nextAnnounce = nextJoin + kAnnounceEvery;
+
+	auto const send = [&](std::vector<uint8_t> const& ping, in_addr const& address)
+		{
+			sockaddr_in to{};
+			to.sin_family = AF_INET;
+			to.sin_port = htons(kControlPort);
+			to.sin_addr = address;
+			sendto(sock, reinterpret_cast<char const*>(ping.data()), static_cast<int>(ping.size()), 0,
+				reinterpret_cast<sockaddr*>(&to), sizeof(to));
+		};
+	auto const sendToGroup = [&](std::vector<uint8_t> const& ping, std::string const& self)
+		{
+			in_addr interfaceAddress{};
+			inet_pton(AF_INET, self.c_str(), &interfaceAddress);
+			setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<char const*>(&interfaceAddress), sizeof(interfaceAddress));
+			in_addr group{};
+			inet_pton(AF_INET, kMulticastGroup, &group);
+			send(ping, group);
+		};
 
 	while (!m_stop)
 	{
@@ -147,6 +180,15 @@ void FppDiscovery::Listen(uintptr_t sock)
 				inet_pton(AF_INET, address.c_str(), &group.imr_interface);
 				setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<char const*>(&group), sizeof(group));
 				joined.push_back(address);
+				m_announce = true;
+			}
+		}
+		if (m_announce.exchange(false) || std::chrono::steady_clock::now() >= nextAnnounce)
+		{
+			nextAnnounce = std::chrono::steady_clock::now() + kAnnounceEvery;
+			for (auto const& address : NetInfo::LocalAddresses())
+			{
+				sendToGroup(MakePing(m_identity, address, m_remote), address);
 			}
 		}
 
@@ -165,6 +207,16 @@ void FppDiscovery::Listen(uintptr_t sock)
 		auto const length = recvfrom(sock, reinterpret_cast<char*>(packet), sizeof(packet), 0,
 			reinterpret_cast<sockaddr*>(&from), &fromLength);
 
+		auto const arrival = std::chrono::steady_clock::now();
+		char sender[INET_ADDRSTRLEN]{};
+		inet_ntop(AF_INET, &from.sin_addr, sender, sizeof(sender));
+
+		if (length >= 7 && memcmp(packet, "FPPD", 4) == 0 && packet[4] == kPacketSync)
+		{
+			m_onSync(packet, static_cast<size_t>(length), sender, arrival);
+			continue;
+		}
+
 		// Only discovery requests. Answering plain pings would have two players
 		// talking to each other forever.
 		if (length < 9 || memcmp(packet, "FPPD", 4) != 0 || packet[4] != kPacketPing || packet[8] != 1)
@@ -172,35 +224,18 @@ void FppDiscovery::Listen(uintptr_t sock)
 			continue;
 		}
 
-		char sender[INET_ADDRSTRLEN]{};
-		inet_ntop(AF_INET, &from.sin_addr, sender, sizeof(sender));
 		std::string const self = NetInfo::AddressTowards(sender);
 		if (self.empty() || self.starts_with("127."))
 		{
 			continue;
 		}
 
-		auto const answer = MakePing(m_identity, self);
-		auto const send = [&](in_addr const& address)
-			{
-				sockaddr_in to{};
-				to.sin_family = AF_INET;
-				to.sin_port = htons(kControlPort);
-				to.sin_addr = address;
-				sendto(sock, reinterpret_cast<char const*>(answer.data()), static_cast<int>(answer.size()), 0,
-					reinterpret_cast<sockaddr*>(&to), sizeof(to));
-			};
-
-		send(from.sin_addr);
+		auto const answer = MakePing(m_identity, self, m_remote);
+		send(answer, from.sin_addr);
 
 		// Also to the group, which is what reaches xLights when it runs on this
 		// same computer and the port is shared.
-		in_addr interfaceAddress{};
-		inet_pton(AF_INET, self.c_str(), &interfaceAddress);
-		setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<char const*>(&interfaceAddress), sizeof(interfaceAddress));
-		in_addr group{};
-		inet_pton(AF_INET, kMulticastGroup, &group);
-		send(group);
+		sendToGroup(answer, self);
 	}
 	CloseSocket(sock);
 }

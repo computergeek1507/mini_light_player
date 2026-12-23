@@ -202,6 +202,17 @@ WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mu
 	std::string showFolder, bool forceMultisync) :
 	m_player(player), m_playlists(playlists), m_mutex(mutex), m_showFolder(std::move(showFolder)),
 	m_forceMultisync(forceMultisync), m_files(fs::path(m_showFolder)),
+	m_follower(player, mutex, [this](std::string const& name)
+		{
+			for (auto const& file : m_files.List())
+			{
+				if (file.Kind == FileKind::Sequence && file.Name == name)
+				{
+					return (m_files.Root() / fs::path(file.Path)).string();
+				}
+			}
+			return std::string();
+		}),
 	m_oled([this] { return GetOledContent(); }), m_remote(MakeRemoteHooks()), m_impl(std::make_unique<Impl>()),
 	m_logger(spdlog::get("miniplayer"))
 {
@@ -266,10 +277,15 @@ void WebServer::Start(int port)
 	m_logger->info("Web interface on port {}", port);
 
 	m_identity.WebPort = port;
-	m_discovery = std::make_unique<FppDiscovery>(m_identity);
+	m_discovery = std::make_unique<FppDiscovery>(m_identity,
+		[this](uint8_t const* data, size_t length, std::string const& from, std::chrono::steady_clock::time_point arrival)
+		{
+			m_follower.OnPacket(data, length, from, arrival);
+		});
+	m_discovery->SetRemote(m_settings.Follow);
 	m_discovery->Start();
 	m_oled.Configure(m_settings.Oled);
-	m_remote.Configure(m_settings.Remote);
+	m_remote.Configure(ActiveRemote());
 }
 
 void WebServer::LoadSettings()
@@ -285,6 +301,8 @@ void WebServer::LoadSettings()
 		m_settings.AudioDevice = doc.value("audioDevice", std::string());
 		m_settings.Volume = std::clamp(doc.value("volume", 100), 0, 100);
 		m_settings.Multisync = doc.value("multisync", false);
+		// Two of them following each other would go round in circles.
+		m_settings.Follow = doc.value("follow", false) && !m_forceMultisync;
 		m_settings.Uuid = doc.value("uuid", std::string());
 		m_settings.TimeZone = doc.value("timeZone", std::string());
 		if (SystemClock::IsKnownZone(m_settings.TimeZone))
@@ -317,6 +335,7 @@ bool WebServer::SaveSettings() const
 		{ "audioDevice", m_settings.AudioDevice },
 		{ "volume", m_settings.Volume },
 		{ "multisync", m_settings.Multisync },
+		{ "follow", m_settings.Follow },
 		{ "uuid", m_settings.Uuid },
 		{ "timeZone", m_settings.TimeZone },
 		{ "serialPorts", m_settings.SerialPorts },
@@ -337,7 +356,9 @@ void WebServer::ApplySettings()
 {
 	m_player.Audio().SetDevice(m_settings.AudioDevice);
 	m_player.Audio().SetVolume(m_settings.Volume);
-	m_player.SetMultisync(m_settings.Multisync || m_forceMultisync);
+	m_player.SetMultisync((m_settings.Multisync || m_forceMultisync) && !m_settings.Follow);
+	m_playlists.SetSuspended(m_settings.Follow);
+	m_follower.SetEnabled(m_settings.Follow);
 	m_player.SetSerialPorts(m_settings.SerialPorts);
 }
 
@@ -354,10 +375,15 @@ OledContent WebServer::GetOledContent()
 	std::lock_guard const lock(m_mutex);
 	content.Clock = LocalClock("%H:%M");
 	content.Playing = m_player.IsPlaying();
-	if (content.Playing)
+	if (m_settings.Follow && !content.Playing && m_player.GetLastError().empty())
+	{
+		content.Title = "Remote";
+		content.Detail = "Waiting for the player";
+	}
+	else if (content.Playing)
 	{
 		content.Title = fs::path(m_player.GetSequenceName()).stem().string();
-		content.Detail = m_playlists.IsQueuedPlaying() ? "Viewer request" : m_playlists.GetPlayingName();
+		content.Detail = m_settings.Follow ? "Following " + m_follower.GetMaster() : m_playlists.IsQueuedPlaying() ? "Viewer request" : m_playlists.GetPlayingName();
 		content.ElapsedMS = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
 		content.DurationMS = m_player.GetDurationMS();
 	}
@@ -466,6 +492,13 @@ RemoteFalcon::Hooks WebServer::MakeRemoteHooks()
 	return hooks;
 }
 
+RemoteFalconSettings WebServer::ActiveRemote() const
+{
+	RemoteFalconSettings remote = m_settings.Remote;
+	remote.Enabled = remote.Enabled && !m_settings.Follow;
+	return remote;
+}
+
 json WebServer::RemoteToJson() const
 {
 	RemoteFalconSettings const& remote = m_settings.Remote;
@@ -524,7 +557,7 @@ json WebServer::Status() const
 		{ "time", LocalClock("%Y-%m-%dT%H:%M:%S") },
 		{ "canSetClock", SystemClock::IsSupported() },
 		{ "playing", playing },
-		{ "mode", mode == PlayMode::Manual ? "manual" : mode == PlayMode::Schedule ? "schedule" : "idle" },
+		{ "mode", m_settings.Follow ? "remote" : mode == PlayMode::Manual ? "manual" : mode == PlayMode::Schedule ? "schedule" : "idle" },
 		{ "playlist", m_playlists.GetPlayingName() },
 		{ "index", m_playlists.GetCurrentIndex() },
 		{ "viewer", m_playlists.IsQueuedPlaying() },
@@ -553,6 +586,11 @@ json WebServer::Status() const
 			{ "secondsLeft", network.SecondsLeft },
 			{ "message", network.Message },
 		};
+	}
+	if (m_settings.Follow)
+	{
+		status["master"] = m_follower.GetMaster();
+		return status;
 	}
 	if (m_settings.Remote.Enabled)
 	{
@@ -679,6 +717,7 @@ void WebServer::AddRoutes()
 				{ "volume", m_settings.Volume },
 				{ "multisync", m_settings.Multisync || m_forceMultisync },
 				{ "multisyncForced", m_forceMultisync },
+				{ "follow", m_settings.Follow },
 				{ "fppOutputs", m_player.HasFppOutputs() },
 				{ "serialOutputs", SerialStatus() },
 				{ "serialDevices", SerialSender::ListPorts() },
@@ -705,6 +744,20 @@ void WebServer::AddRoutes()
 			changed.AudioDevice = body.value("audioDevice", changed.AudioDevice);
 			changed.Volume = std::clamp(body.value("volume", changed.Volume), 0, 100);
 			changed.Multisync = body.value("multisync", changed.Multisync);
+			changed.Follow = body.value("follow", changed.Follow);
+			Require(!changed.Follow || !m_forceMultisync, "This player was started with --multisync, so others follow it.", 409);
+			if (changed.Follow != m_settings.Follow)
+			{
+				m_follower.SetEnabled(false);
+				m_player.StopSequence();
+				m_playlists.StopPlaying();
+				m_playlists.ResumeSchedule();
+				m_player.SetLastError({});
+				if (m_discovery)
+				{
+					m_discovery->SetRemote(changed.Follow);
+				}
+			}
 			changed.SerialPorts = body.value("serialPorts", changed.SerialPorts);
 			if (body.contains("oled"))
 			{
@@ -718,7 +771,7 @@ void WebServer::AddRoutes()
 			ApplySettings();
 			bool const saved = SaveSettings();
 			OledSettings const oled = m_settings.Oled;
-			RemoteFalconSettings const remote = m_settings.Remote;
+			RemoteFalconSettings const remote = ActiveRemote();
 			// Outside the lock: stopping the screen waits for its thread, which
 			// takes the lock to find out what to show.
 			lock.unlock();
@@ -742,7 +795,7 @@ void WebServer::AddRemoteRoutes()
 			Require(problem.empty(), problem, 409);
 			{
 				std::lock_guard const lock(m_mutex);
-				remote = m_settings.Remote;
+				remote = ActiveRemote();
 			}
 			m_remote.Configure(remote);
 			Send(res, json::object());
@@ -965,6 +1018,7 @@ void WebServer::AddPlaybackRoutes()
 			json const body = json::parse(req.body);
 
 			std::lock_guard const lock(m_mutex);
+			Require(!m_settings.Follow, "This player is in remote mode and plays what the player it follows does. Change that under Settings.", 409);
 			std::string name;
 			std::vector<PlayListItem> items;
 			if (body.contains("playlist"))
@@ -992,6 +1046,7 @@ void WebServer::AddPlaybackRoutes()
 	server.Post("/api/stop", Guarded([this](auto const&, auto& res)
 		{
 			std::lock_guard const lock(m_mutex);
+			Require(!m_settings.Follow, "This player is in remote mode. Stop the player it follows instead.", 409);
 			m_player.StopSequence();
 			m_playlists.StopPlaying();
 			m_player.SetLastError({});
@@ -1002,6 +1057,7 @@ void WebServer::AddPlaybackRoutes()
 	server.Post("/api/skip", Guarded([this](auto const&, auto& res)
 		{
 			std::lock_guard const lock(m_mutex);
+			Require(!m_settings.Follow, "This player is in remote mode. Stop the player it follows instead.", 409);
 			m_player.StopSequence();
 			Send(res, Status());
 		}));

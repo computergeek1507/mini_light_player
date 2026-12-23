@@ -258,7 +258,9 @@ function paintStatus() {
   document.title = s.playing ? stem(s.sequence) + ' on Mini Light Player' : 'Mini Light Player';
   $('title').textContent = s.playing ? stem(s.sequence) : 'Nothing playing';
   let detail = nextText(s);
-  if (s.playing) detail = (s.viewer ? 'Chosen by viewers' : s.playlist ? `From ${s.playlist}` : 'Playing once') + (s.repeat ? ', repeating' : '') + (s.media ? `, with ${s.media}` : ', no sound');
+  const remote = s.mode === 'remote';
+  if (remote) detail = s.playing ? `In step with ${s.master}` : 'Remote mode, waiting for the main player';
+  else if (s.playing) detail = (s.viewer ? 'Chosen by viewers' : s.playlist ? `From ${s.playlist}` : 'Playing once') + (s.repeat ? ', repeating' : '') + (s.media ? `, with ${s.media}` : ', no sound');
   else if (s.held && s.active) detail = `${s.active.playList} is stopped until its schedule ends at ${clockTime(s.active.endTime)}`;
   $('detail').textContent = detail;
   const part = s.playing && s.durationMs ? Math.min(1, s.elapsedMs / s.durationMs) : 0;
@@ -267,9 +269,10 @@ function paintStatus() {
   $('elapsed').textContent = s.playing ? clip(s.elapsedMs) : '';
   $('total').textContent = s.playing ? clip(s.durationMs) : '';
   $('clock').textContent = 'Player clock ' + clockTime(s.time.slice(11)) ;
-  $('stop').hidden = !(s.playing || s.mode !== 'idle');
-  $('skip').hidden = !s.playing || !s.playlist;
+  $('stop').hidden = remote || !(s.playing || s.mode !== 'idle');
+  $('skip').hidden = remote || !s.playing || !s.playlist;
   $('resume').hidden = !(s.held && s.active) || s.playing;
+  $('volume').parentElement.hidden = s.mode === 'remote';
   if (document.activeElement !== $('volume')) $('volume').value = s.volume;
   const notice = s.outputs === 0 ? 'No controllers are set up yet. In xLights, open FPP Connect and send UDP Out to this player, or upload xlights_networks.xml on the Files page.' : s.message;
   $('notice').hidden = !notice; $('notice').textContent = notice || '';
@@ -665,14 +668,17 @@ function viewSettings() {
     device.value = s.audioDevice;
     box.replaceChildren(h('div', { class: 'sheet' },
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Audio output'), h('p', { class: 'soft small' }, 'Where the music plays: headphone jack, HDMI or a USB sound card.')), h('label', {}, h('span', { hidden: true }, 'Audio output'), device)),
-      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'FPP MultiSync'), h('p', { class: 'soft small' }, s.multisyncForced ? 'Turned on by the command line.' : 'Keeps FPP players in remote mode in step with this one. Used from the next song.')),
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Mode'), h('p', { class: 'soft small' }, s.follow ? 'Plays what an FPP player with MultiSync on plays, in step with it. Lights only, no sound. Playlists and schedules here are not used.' : 'Runs its own playlists and schedules.')),
+        h('select', { 'aria-label': 'Mode', disabled: s.multisyncForced, onchange: async e => { if (await save({ follow: e.target.value === 'remote' }, 'Mode saved')) { await poll(); render(); } } },
+          h('option', { value: 'player' }, 'Player'), h('option', { value: 'remote', selected: s.follow }, 'Remote'))),
+      !s.follow && h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'FPP MultiSync'), h('p', { class: 'soft small' }, s.multisyncForced ? 'Turned on by the command line.' : 'Keeps FPP players in remote mode in step with this one. Used from the next song.')),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.multisync, disabled: s.multisyncForced, onchange: e => save({ multisync: e.target.checked }, 'MultiSync saved') }), 'Send sync')),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Controllers'), h('p', { class: 'soft small' }, status ? `${count(status.outputs, 'output')}, ${status.channels.toLocaleString()} channels, ` + (s.fppOutputs ? 'sent by FPP Connect. Uploading xlights_networks.xml replaces them.' : 'from xlights_networks.xml') : '')), button('Upload new setup', () => $('chooser').click())),
       networkLines(h('div', {})),
       status?.canSetClock && h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Clock'),
           h('p', { class: 'soft small' }, (s.clockSynchronised ? 'Kept right over the internet' : 'Not checked over the internet') + (s.timeZone ? `, time zone ${s.timeZone.replaceAll('_', ' ')}` : '') + '.')),
         button(s.clockSynchronised ? 'Use time zone of this device' : 'Set clock from this device', async () => { if (await setClock()) render(); })),
-      remoteLine(s, save),
+      !s.follow && remoteLine(s, save),
       s.serialOutputs.map(port => serialLine(port, s, save)),
       s.oledSupported && oledLine(s, save),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Show folder'), h('p', { class: 'soft small' }, `${s.showFolder}, ${bytes(s.freeBytes)} free`))),
