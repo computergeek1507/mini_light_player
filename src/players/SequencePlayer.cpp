@@ -6,6 +6,22 @@
 #include <limits>
 #include <vector>
 
+namespace
+{
+	// xLights records the media path of the computer it ran on. On Linux a
+	// Windows path has no separators as far as std::filesystem is concerned, so
+	// "C:\\Show\\song.mp3" has to be split by hand to find song.mp3.
+	std::string BaseName(std::string const& path)
+	{
+		auto const slash = path.find_last_of("/\\");
+		return slash == std::string::npos ? path : path.substr(slash + 1);
+	}
+
+	// How long the audio position may stand still before the device is taken
+	// to be gone, e.g. an unplugged USB sound card.
+	constexpr auto kAudioStallLimit = std::chrono::seconds(3);
+}
+
 SequencePlayer::SequencePlayer():
 	m_logger(spdlog::get("miniplayer"))
 {
@@ -26,14 +42,33 @@ void SequencePlayer::LoadConfigs(std::string const& configPath)
 	LoadOutputs(configPath + "/" + "xlights_networks.xml");
 }
 
-void SequencePlayer::LoadSequence(std::string const& sequencePath, std::string const& mediaPath)
+void SequencePlayer::ReloadOutputs()
+{
+	m_reloadOutputs = true;
+	if (!m_playing)
+	{
+		StopSequence();
+		LoadOutputs(m_showFolder + "/" + "xlights_networks.xml");
+		m_reloadOutputs = false;
+	}
+}
+
+bool SequencePlayer::LoadSequence(std::string const& sequencePath, std::string const& mediaPath)
 {
 	StopSequence();
+	m_lastError.clear();
+
+	if (m_reloadOutputs)
+	{
+		LoadOutputs(m_showFolder + "/" + "xlights_networks.xml");
+		m_reloadOutputs = false;
+	}
 
 	if (!LoadSeqFile(sequencePath))
 	{
 		m_logger->error("Unable to load sequence file: {}", sequencePath);
-		return;
+		m_lastError = BaseName(sequencePath) + " is not a readable fseq file.";
+		return false;
 	}
 
 	m_seqFileName = std::filesystem::path( sequencePath ).filename().string();
@@ -47,7 +82,7 @@ void SequencePlayer::LoadSequence(std::string const& sequencePath, std::string c
 	// The fseq only stores a bare file name, so look it up under the show folder.
 	if (!m_mediaFile.empty() && !std::filesystem::exists(m_mediaFile) && !m_showFolder.empty())
 	{
-		std::filesystem::path const wanted = std::filesystem::path(m_mediaFile).filename();
+		std::filesystem::path const wanted = BaseName(m_mediaFile);
 		std::error_code ec;
 		for (auto const& entry : std::filesystem::recursive_directory_iterator(
 				m_showFolder, std::filesystem::directory_options::skip_permission_denied, ec))
@@ -62,7 +97,7 @@ void SequencePlayer::LoadSequence(std::string const& sequencePath, std::string c
 
 	m_mediaName = m_mediaFile.empty()
 		? std::string()
-		: std::filesystem::path( m_mediaFile ).filename().string();
+		: BaseName(m_mediaFile);
 
 	if(!m_mediaFile.empty() && std::filesystem::exists(m_mediaFile))
 	{
@@ -73,25 +108,31 @@ void SequencePlayer::LoadSequence(std::string const& sequencePath, std::string c
 		if (!m_mediaFile.empty())
 		{
 			m_logger->warn("Media file not found, playing as an animation: {}", m_mediaFile);
+			m_lastError = "Playing without sound: " + m_mediaName + " was not found.";
 		}
 		m_seqType = SeqType::Animation;
 	}
-	PlaySequence();
+	return PlaySequence();
 }
 
-void SequencePlayer::PlaySequence()
+bool SequencePlayer::PlaySequence()
 {
 	if (m_seqStepTime <= 0)
 	{
 		m_logger->error("Sequence {} has an invalid frame time of {}ms", m_seqFileName, m_seqStepTime);
-		return;
+		m_lastError = m_seqFileName + " has an invalid frame time.";
+		return false;
 	}
 
 	if (!m_outputManager->OpenOutputs())
 	{
 		m_logger->error("No outputs could be opened, not playing {}", m_seqFileName);
-		return;
+		m_lastError = m_outputManager->GetOutputCount() == 0
+			? "There are no controllers to send to. Upload xlights_networks.xml from your show folder."
+			: "None of the controllers in xlights_networks.xml could be opened.";
+		return false;
 	}
+	m_syncManager->SetEnabled(m_multisync);
 	m_syncManager->OpenOutputs();
 
 	if (SeqType::Music == m_seqType)
@@ -104,6 +145,7 @@ void SequencePlayer::PlaySequence()
 		{
 			// Better to run the lights off the wall clock than not at all.
 			m_logger->warn("Falling back to animation timing for {}", m_seqFileName);
+			m_lastError = "Playing without sound: " + m_mediaName + " could not be played.";
 			m_seqType = SeqType::Animation;
 		}
 	}
@@ -115,6 +157,7 @@ void SequencePlayer::PlaySequence()
 	m_currentFrame = 0;
 	m_startedAt = std::chrono::system_clock::now();
 	m_playbackThread = std::thread(&SequencePlayer::PlaybackLoop, this);
+	return true;
 }
 
 void SequencePlayer::PlaybackLoop()
@@ -127,6 +170,9 @@ void SequencePlayer::PlaybackLoop()
 	// Sentinel that no frame has been sent, so frame 0 is never skipped.
 	uint32_t lastSent = std::numeric_limits<uint32_t>::max();
 	uint64_t lastReportedSecond = std::numeric_limits<uint64_t>::max();
+
+	uint64_t lastAudioMS{ 0 };
+	auto lastAudioMove = start;
 
 	while (m_playing)
 	{
@@ -141,6 +187,19 @@ void SequencePlayer::PlaybackLoop()
 				break;
 			}
 			elapsedMS = m_audio->GetPositionMS();
+
+			// Otherwise the show would freeze on one frame until restarted.
+			if (elapsedMS != lastAudioMS)
+			{
+				lastAudioMS = elapsedMS;
+				lastAudioMove = clock::now();
+			}
+			else if (clock::now() - lastAudioMove > kAudioStallLimit)
+			{
+				m_logger->error("The audio device stopped responding, ending {}", m_seqFileName);
+				m_audio->RequestReopen();
+				break;
+			}
 		}
 		else
 		{
@@ -220,6 +279,10 @@ void SequencePlayer::Shutdown()
 	m_outputManager->CloseOutputs();
 	m_syncManager->CloseOutputs();
 
+	// Windows does not let a file be replaced or deleted while it is open.
+	m_lastFrameData.reset();
+	m_seqFile.reset();
+
 	m_logger->info("Sequence ended: {}", m_seqFileName);
 
 	m_playing = false;
@@ -267,9 +330,4 @@ bool SequencePlayer::LoadSeqFile(std::string const& sequencePath)
 	m_seqMSDuration = m_seqFile->getNumFrames() * m_seqFile->getStepTime();
 	m_numberofFrame = m_seqFile->getNumFrames();
 	return true;
-}
-
-void SequencePlayer::SetMultisync(bool enabled)
-{
-	m_syncManager->SetEnabled(enabled);
 }

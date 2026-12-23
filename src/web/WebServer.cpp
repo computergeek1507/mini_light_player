@@ -1,0 +1,559 @@
+// First, because on Windows it has to pull in winsock2.h before anything else
+// gets the chance to include windows.h.
+#include <httplib.h>
+
+#include "WebServer.h"
+
+#include "../config.h"
+#include "../players/PlayListManager.h"
+#include "../players/SequencePlayer.h"
+
+#include "WebIndex.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <ctime>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+
+using nlohmann::json;
+namespace fs = std::filesystem;
+
+struct WebServer::Impl
+{
+	httplib::Server Server;
+};
+
+namespace
+{
+	constexpr char const* kSettingsFile = "player_settings.json";
+
+	// Everything except an upload is a few kilobytes of JSON.
+	constexpr uint64_t kMaxJsonBody = 4 * 1024 * 1024;
+
+	// Left free on the disk, so a big upload cannot fill the SD card the
+	// operating system is running from.
+	constexpr uint64_t kReservedSpace = 100ULL * 1024 * 1024;
+
+	// Thrown by a handler to answer with a message meant for the user.
+	struct ApiError
+	{
+		int Status;
+		std::string Message;
+	};
+
+	void Send(httplib::Response& res, json const& body, int status = 200)
+	{
+		res.status = status;
+		// File names on disk are not guaranteed to be valid UTF-8.
+		res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+	}
+
+	httplib::Server::Handler Guarded(httplib::Server::Handler handler)
+	{
+		return [handler = std::move(handler)](httplib::Request const& req, httplib::Response& res)
+		{
+			try
+			{
+				handler(req, res);
+			}
+			catch (ApiError const& error)
+			{
+				Send(res, { { "error", error.Message } }, error.Status);
+			}
+			catch (json::exception const&)
+			{
+				Send(res, { { "error", "The request was not understood." } }, 400);
+			}
+			catch (std::exception const& ex)
+			{
+				Send(res, { { "error", ex.what() } }, 500);
+			}
+		};
+	}
+
+	void Require(bool ok, std::string message, int status = 400)
+	{
+		if (!ok)
+		{
+			throw ApiError{ status, std::move(message) };
+		}
+	}
+
+	// The loader falls back to defaults for anything malformed, which is right
+	// for a file edited by hand but would hide mistakes made here.
+	std::vector<Schedule> ReadSchedules(json const& body, PlayListManager const& playlists)
+	{
+		std::vector<Schedule> schedules;
+		for (auto const& entry : body)
+		{
+			std::string const name = entry.at("playList").get<std::string>();
+			Require(playlists.GetPlayList(name).has_value(), "There is no playlist called " + name + ".");
+
+			auto const noTime = std::chrono::milliseconds{ -1 };
+			auto const badDate = std::chrono::year_month_day{};
+			auto const start = ScheduleJson::ParseTime(entry.at("startTime").get<std::string>(), noTime);
+			auto const end = ScheduleJson::ParseTime(entry.at("endTime").get<std::string>(), noTime);
+			auto const from = ScheduleJson::ParseDate(entry.at("startDate").get<std::string>(), badDate);
+			auto const until = ScheduleJson::ParseDate(entry.at("endDate").get<std::string>(), badDate);
+
+			auto const day = std::chrono::hours{ 24 };
+			Require(start >= start.zero() && start < day && end >= end.zero() && end <= day,
+				"Enter a start and an end time.");
+			Require(start != end, "The start and end times are the same.");
+			Require(from.ok() && until.ok(), "Enter a first and a last date.");
+			Require(std::chrono::sys_days{ from } <= std::chrono::sys_days{ until },
+				"The last date is before the first date.");
+
+			auto const days = entry.at("days").get<std::vector<std::string>>();
+			for (auto const& name : days)
+			{
+				static std::array<std::string, 7> const known{ "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" };
+				Require(std::find(known.begin(), known.end(), name) != known.end(), "Unknown day: " + name);
+			}
+			schedules.push_back(entry.get<Schedule>());
+		}
+		return schedules;
+	}
+}
+
+WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mutex& mutex,
+	std::string showFolder, bool forceMultisync) :
+	m_player(player), m_playlists(playlists), m_mutex(mutex), m_showFolder(std::move(showFolder)),
+	m_forceMultisync(forceMultisync), m_files(fs::path(m_showFolder)), m_impl(std::make_unique<Impl>()),
+	m_logger(spdlog::get("miniplayer"))
+{
+	LoadSettings();
+	ApplySettings();
+	AddRoutes();
+	AddFileRoutes();
+	AddPlaybackRoutes();
+}
+
+WebServer::~WebServer()
+{
+	if (m_thread.joinable())
+	{
+		m_impl->Server.wait_until_ready();
+		m_impl->Server.stop();
+		m_thread.join();
+	}
+}
+
+void WebServer::Start(int port)
+{
+	auto& server = m_impl->Server;
+
+	server.set_payload_max_length(std::numeric_limits<size_t>::max());
+	server.set_read_timeout(30, 0);
+	server.set_write_timeout(30, 0);
+	// So stopping the player never waits long on an idle browser tab.
+	server.set_keep_alive_timeout(2);
+
+#ifndef _WIN32
+	// The library's default lets two players share a port without complaint,
+	// each getting some of the requests.
+	server.set_socket_options([](socket_t sock)
+		{
+			int const yes = 1;
+			setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+		});
+#endif
+
+	if (!server.bind_to_port("0.0.0.0", port))
+	{
+		throw std::runtime_error("cannot open port " + std::to_string(port) +
+			" for the web interface. Another program may be using it, or it needs administrator rights.");
+	}
+	m_thread = std::thread([this] { m_impl->Server.listen_after_bind(); });
+	m_logger->info("Web interface on port {}", port);
+}
+
+void WebServer::LoadSettings()
+{
+	std::ifstream input(fs::path(m_showFolder) / kSettingsFile);
+	if (!input.is_open())
+	{
+		return;
+	}
+	try
+	{
+		json const doc = json::parse(input);
+		m_settings.AudioDevice = doc.value("audioDevice", std::string());
+		m_settings.Volume = std::clamp(doc.value("volume", 100), 0, 100);
+		m_settings.Multisync = doc.value("multisync", false);
+	}
+	catch (json::exception const& ex)
+	{
+		m_logger->warn("Ignoring {}: {}", kSettingsFile, ex.what());
+	}
+}
+
+bool WebServer::SaveSettings() const
+{
+	fs::path const target = fs::path(m_showFolder) / kSettingsFile;
+	fs::path temporary = target;
+	temporary += ".tmp";
+	{
+		std::ofstream output(temporary, std::ios::trunc);
+		output << json{
+			{ "audioDevice", m_settings.AudioDevice },
+			{ "volume", m_settings.Volume },
+			{ "multisync", m_settings.Multisync },
+		}.dump(4, ' ', false, json::error_handler_t::replace) << std::endl;
+		output.close();
+		if (!output)
+		{
+			return false;
+		}
+	}
+	std::error_code ec;
+	fs::rename(temporary, target, ec);
+	return !ec;
+}
+
+void WebServer::ApplySettings()
+{
+	m_player.Audio().SetDevice(m_settings.AudioDevice);
+	m_player.Audio().SetVolume(m_settings.Volume);
+	m_player.SetMultisync(m_settings.Multisync || m_forceMultisync);
+}
+
+std::string WebServer::SaveShow()
+{
+	return m_playlists.SavePlayLists(m_showFolder)
+		? std::string()
+		: "Could not write to the show folder. The change works until the player restarts.";
+}
+
+json WebServer::Status() const
+{
+	std::time_t const now = std::time(nullptr);
+	std::tm local{};
+#ifdef _WIN32
+	localtime_s(&local, &now);
+#else
+	localtime_r(&now, &local);
+#endif
+	char clock[32]{};
+	std::strftime(clock, sizeof(clock), "%Y-%m-%dT%H:%M:%S", &local);
+
+	bool const playing = m_player.IsPlaying();
+	PlayMode const mode = m_playlists.GetMode();
+
+	json status{
+		{ "version", PROJECT_VER },
+		{ "time", clock },
+		{ "playing", playing },
+		{ "mode", mode == PlayMode::Manual ? "manual" : mode == PlayMode::Schedule ? "schedule" : "idle" },
+		{ "playlist", m_playlists.GetPlayingName() },
+		{ "index", m_playlists.GetCurrentIndex() },
+		{ "repeat", m_playlists.IsRepeating() },
+		{ "held", m_playlists.IsScheduleHeld() },
+		{ "message", m_player.GetLastError() },
+		{ "outputs", m_player.GetOutputCount() },
+		{ "channels", m_player.GetChannelCount() },
+		{ "volume", m_settings.Volume },
+	};
+
+	if (playing)
+	{
+		status["sequence"] = m_player.GetSequenceName();
+		status["media"] = m_player.IsMusic() ? m_player.GetMediaName() : std::string();
+		status["elapsedMs"] = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
+		status["durationMs"] = m_player.GetDurationMS();
+	}
+	if (auto const active = m_playlists.GetActiveSchedule(); active)
+	{
+		status["active"] = {
+			{ "playList", active->get().PlayListName },
+			{ "endTime", ScheduleJson::FormatTime(active->get().EndTime) },
+		};
+	}
+	if (auto const next = m_playlists.GetNextStart(); next)
+	{
+		status["next"] = {
+			{ "playList", next->PlayListName },
+			{ "date", ScheduleJson::FormatDate(next->Date) },
+			{ "time", ScheduleJson::FormatTime(next->Time) },
+		};
+	}
+	return status;
+}
+
+void WebServer::AddRoutes()
+{
+	auto& server = m_impl->Server;
+
+	server.set_pre_routing_handler([](httplib::Request const& req, httplib::Response& res)
+		{
+			if (req.method == "GET" || req.method == "HEAD")
+			{
+				return httplib::Server::HandlerResponse::Unhandled;
+			}
+			// There is no login, so the thing to stop is some other web page
+			// open in the same browser posting commands here. A page from
+			// another origin cannot send a custom header without permission.
+			if (!req.has_header("X-Mini-Player"))
+			{
+				Send(res, { { "error", "Missing X-Mini-Player header." } }, 403);
+				return httplib::Server::HandlerResponse::Handled;
+			}
+			if (req.path != "/api/files" && req.get_header_value_u64("Content-Length") > kMaxJsonBody)
+			{
+				Send(res, { { "error", "The request is too large." } }, 413);
+				return httplib::Server::HandlerResponse::Handled;
+			}
+			return httplib::Server::HandlerResponse::Unhandled;
+		});
+
+	server.Get("/", [](httplib::Request const&, httplib::Response& res)
+		{
+			res.set_header("Cache-Control", "no-cache");
+			res.set_content(reinterpret_cast<char const*>(kWebIndex), sizeof(kWebIndex), "text/html; charset=utf-8");
+		});
+
+	server.Get("/api/status", Guarded([this](auto const&, auto& res)
+		{
+			std::lock_guard const lock(m_mutex);
+			Send(res, Status());
+		}));
+
+	server.Get("/api/show", Guarded([this](auto const&, auto& res)
+		{
+			std::lock_guard const lock(m_mutex);
+			Send(res, {
+				{ "playlists", m_playlists.GetAllPlayLists() },
+				{ "schedules", m_playlists.GetSchedules() },
+			});
+		}));
+
+	server.Post("/api/playlists", Guarded([this](auto const& req, auto& res)
+		{
+			json const body = json::parse(req.body);
+			PlayList playlist = body.get<PlayList>();
+			std::string const original = body.value("original", std::string());
+
+			std::lock_guard const lock(m_mutex);
+			// Picks up an edit made by hand just before this one, instead of
+			// writing over it.
+			m_playlists.ReloadIfChanged();
+			std::string const problem = m_playlists.PutPlayList(original, std::move(playlist));
+			Require(problem.empty(), problem, 409);
+			std::string const saved = SaveShow();
+			Require(saved.empty(), saved, 500);
+			Send(res, json::object());
+		}));
+
+	server.Post("/api/playlists/delete", Guarded([this](auto const& req, auto& res)
+		{
+			std::string const name = json::parse(req.body).at("name").template get<std::string>();
+
+			std::lock_guard const lock(m_mutex);
+			m_playlists.ReloadIfChanged();
+			std::string const problem = m_playlists.RemovePlayList(name);
+			Require(problem.empty(), problem, 409);
+			std::string const saved = SaveShow();
+			Require(saved.empty(), saved, 500);
+			Send(res, json::object());
+		}));
+
+	server.Put("/api/schedules", Guarded([this](auto const& req, auto& res)
+		{
+			json const body = json::parse(req.body);
+
+			std::lock_guard const lock(m_mutex);
+			m_playlists.ReloadIfChanged();
+			m_playlists.SetSchedules(ReadSchedules(body, m_playlists));
+			std::string const saved = SaveShow();
+			Require(saved.empty(), saved, 500);
+			Send(res, json::object());
+		}));
+
+	server.Get("/api/settings", Guarded([this](auto const&, auto& res)
+		{
+			std::lock_guard const lock(m_mutex);
+			std::error_code ec;
+			auto const space = fs::space(m_files.Root(), ec);
+			Send(res, {
+				{ "audioDevice", m_settings.AudioDevice },
+				{ "audioDevices", m_player.Audio().ListDevices() },
+				{ "volume", m_settings.Volume },
+				{ "multisync", m_settings.Multisync || m_forceMultisync },
+				{ "multisyncForced", m_forceMultisync },
+				{ "showFolder", fs::absolute(m_files.Root(), ec).string() },
+				{ "freeBytes", ec ? 0 : static_cast<uint64_t>(space.available) },
+			});
+		}));
+
+	// Takes any subset of the settings.
+	server.Put("/api/settings", Guarded([this](auto const& req, auto& res)
+		{
+			json const body = json::parse(req.body);
+
+			std::lock_guard const lock(m_mutex);
+			PlayerSettings changed = m_settings;
+			changed.AudioDevice = body.value("audioDevice", changed.AudioDevice);
+			changed.Volume = std::clamp(body.value("volume", changed.Volume), 0, 100);
+			changed.Multisync = body.value("multisync", changed.Multisync);
+			m_settings = changed;
+			ApplySettings();
+			Require(SaveSettings(), "Could not write to the show folder. The change works until the player restarts.", 500);
+			Send(res, json::object());
+		}));
+}
+
+void WebServer::AddFileRoutes()
+{
+	auto& server = m_impl->Server;
+
+	server.Get("/api/files", Guarded([this](auto const&, auto& res)
+		{
+			json files = json::array();
+			for (auto const& file : m_files.List())
+			{
+				json entry{
+					{ "path", file.Path },
+					{ "name", file.Name },
+					{ "kind", file.Kind == FileKind::Sequence ? "sequence" : "audio" },
+					{ "size", file.Size },
+				};
+				if (file.Kind == FileKind::Sequence)
+				{
+					entry["durationMs"] = file.DurationMS;
+					entry["channels"] = file.Channels;
+					entry["media"] = file.Media;
+				}
+				files.push_back(std::move(entry));
+			}
+			Send(res, files);
+		}));
+
+	// The body is the file itself, written straight to disk as it arrives, so
+	// a sequence larger than a Pi's memory is not a problem.
+	server.Put("/api/files", [this](httplib::Request const& req, httplib::Response& res,
+		httplib::ContentReader const& read)
+		{
+			fs::path upload;
+			Guarded([&](auto const&, auto&)
+				{
+					std::string const name = req.get_param_value("name");
+					Require(FileLibrary::IsSafeName(name), "That file name cannot be used. Rename the file and try again.");
+					FileKind const kind = FileLibrary::KindOf(name);
+					Require(kind != FileKind::Unsupported,
+						name + " is not a type this player can use. It takes fseq, mp3, wav and flac files, and xlights_networks.xml.", 415);
+
+					std::error_code ec;
+					auto const space = fs::space(m_files.Root(), ec);
+					uint64_t const size = req.get_header_value_u64("Content-Length");
+					Require(ec || space.available > kReservedSpace + size,
+						"There is not enough free space for " + name + ".", 507);
+
+					upload = m_files.NewUploadPath();
+					std::ofstream output(upload, std::ios::binary | std::ios::trunc);
+					bool const received = read([&](char const* data, size_t length)
+						{
+							output.write(data, static_cast<std::streamsize>(length));
+							return output.good();
+						});
+					output.close();
+					Require(output.good(), "Could not write " + name + " to the show folder.", 500);
+					Require(received, "The upload of " + name + " was cut off.");
+
+					std::string const problem = m_files.Accept(upload, name);
+					Require(problem.empty(), problem);
+					m_logger->info("Uploaded {}", name);
+
+					if (kind == FileKind::Networks)
+					{
+						std::lock_guard const lock(m_mutex);
+						m_player.ReloadOutputs();
+						m_player.SetLastError({});
+					}
+					Send(res, json::object());
+				})(req, res);
+
+			if (!upload.empty())
+			{
+				std::error_code ec;
+				fs::remove(upload, ec);
+			}
+		});
+
+	server.Delete("/api/files", Guarded([this](auto const& req, auto& res)
+		{
+			auto const path = m_files.Find(req.get_param_value("path"));
+			Require(path.has_value(), "That file no longer exists.", 404);
+
+			std::error_code ec;
+			fs::remove(*path, ec);
+			Require(ec != std::errc::permission_denied,
+				"The file cannot be deleted. If it is playing, stop it and try again.", 409);
+			Require(!ec, "Could not delete the file: " + ec.message(), 500);
+			m_logger->info("Deleted {}", path->string());
+			Send(res, json::object());
+		}));
+}
+
+void WebServer::AddPlaybackRoutes()
+{
+	auto& server = m_impl->Server;
+
+	// Either a playlist, optionally from an item and repeating, or a single
+	// sequence.
+	server.Post("/api/play", Guarded([this](auto const& req, auto& res)
+		{
+			json const body = json::parse(req.body);
+
+			std::lock_guard const lock(m_mutex);
+			std::string name;
+			std::vector<PlayListItem> items;
+			if (body.contains("playlist"))
+			{
+				name = body.at("playlist").template get<std::string>();
+				auto const playlist = m_playlists.GetPlayList(name);
+				Require(playlist.has_value(), "There is no playlist called " + name + ".", 404);
+				items = playlist->get().PlayListItems;
+				Require(!items.empty(), name + " has no sequences in it.");
+			}
+			else
+			{
+				items.emplace_back(body.at("sequence").template get<std::string>(), body.value("media", std::string()));
+			}
+
+			int const index = body.value("index", 0);
+			Require(index >= 0 && static_cast<size_t>(index) < items.size(), "That item is no longer in the playlist.");
+
+			m_player.StopSequence();
+			bool const started = m_playlists.PlayManual(name, std::move(items), index, body.value("repeat", false));
+			Require(started, m_player.GetLastError(), 409);
+			Send(res, Status());
+		}));
+
+	server.Post("/api/stop", Guarded([this](auto const&, auto& res)
+		{
+			std::lock_guard const lock(m_mutex);
+			m_player.StopSequence();
+			m_playlists.StopPlaying();
+			m_player.SetLastError({});
+			Send(res, Status());
+		}));
+
+	// Ends this sequence; the scheduler tick moves on to the next one.
+	server.Post("/api/skip", Guarded([this](auto const&, auto& res)
+		{
+			std::lock_guard const lock(m_mutex);
+			m_player.StopSequence();
+			Send(res, Status());
+		}));
+
+	server.Post("/api/resume", Guarded([this](auto const&, auto& res)
+		{
+			std::lock_guard const lock(m_mutex);
+			m_playlists.ResumeSchedule();
+			Send(res, Status());
+		}));
+}

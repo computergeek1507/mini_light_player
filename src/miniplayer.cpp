@@ -1,5 +1,7 @@
 #include "miniplayer.h"
 
+#include "./web/WebServer.h"
+
 #include "spdlog/spdlog.h"
 
 #include "spdlog/sinks/rotating_file_sink.h"
@@ -10,6 +12,7 @@
 #include "./tui/RingBufferSink.h"
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -51,7 +54,15 @@ MiniPlayer::MiniPlayer(std::string showfolder, bool tuiMode)
 			sinks.push_back(std::make_shared<spdlog::sinks::stdout_color_sink_mt>());
 		}
 
-		sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(file, 1024 * 1024, 5, false));
+		try
+		{
+			sinks.push_back(std::make_shared<spdlog::sinks::rotating_file_sink_mt>(file, 1024 * 1024, 5, false));
+		}
+		catch (spdlog::spdlog_ex const&)
+		{
+			// Started from a folder that is not writable. Not worth refusing to
+			// run a show over, and everything below needs a logger.
+		}
 
 		m_logger = std::make_shared<spdlog::logger>("miniplayer", sinks.begin(), sinks.end());
 		m_logger->flush_on(spdlog::level::debug);
@@ -87,7 +98,7 @@ MiniPlayer::MiniPlayer(std::string showfolder, bool tuiMode)
 	// Replaces the Qt signal that used to connect the playlist to the player.
 	m_playlists->SetPlayHandler([this](std::string const& sequence, std::string const& media)
 		{
-			Play(sequence, media);
+			return Play(sequence, media);
 		});
 
 	m_playlists->LoadPlayLists(m_showfolder);
@@ -102,7 +113,12 @@ std::string MiniPlayer::ResolvePath(std::string const& name) const
 		return name;
 	}
 
-	std::filesystem::path const given(name);
+	std::string portable(name);
+#ifndef _WIN32
+	// A playlist written on Windows may use backslashes.
+	std::replace(portable.begin(), portable.end(), '\\', '/');
+#endif
+	std::filesystem::path const given(portable);
 	if (given.is_absolute() && std::filesystem::exists(given))
 	{
 		return given.string();
@@ -128,22 +144,29 @@ std::string MiniPlayer::ResolvePath(std::string const& name) const
 	return name;
 }
 
-void MiniPlayer::Play(std::string const& sequence, std::string const& media)
+bool MiniPlayer::Play(std::string const& sequence, std::string const& media)
 {
 	std::string const seqPath = ResolvePath(sequence);
 	if (!std::filesystem::exists(seqPath))
 	{
 		m_logger->error("Sequence not found: {}", sequence);
-		return;
+		m_player->SetLastError(sequence + " was not found in the show folder.");
+		return false;
 	}
 
-	m_player->LoadSequence(seqPath, ResolvePath(media));
+	return m_player->LoadSequence(seqPath, ResolvePath(media));
 }
 
 void MiniPlayer::PlayOnce(std::string const& sequence, std::string const& media)
 {
 	m_oneShot = true;
 	Play(sequence, media);
+}
+
+void MiniPlayer::StartWeb(int port, bool forceMultisync)
+{
+	m_web = std::make_unique<WebServer>(*m_player, *m_playlists, m_mutex, m_showfolder, forceMultisync);
+	m_web->Start(port);
 }
 
 void MiniPlayer::Run()
@@ -181,21 +204,29 @@ void MiniPlayer::Run()
 	{
 		m_logger->info("Watching for playlists/schedules in {}, Ctrl+C to stop", m_showfolder);
 
-		while (!g_stopRequested)
+		for (unsigned tick = 0; !g_stopRequested; ++tick)
 		{
-			// Checked every tick rather than only at startup, so editing the
-			// config file - or adding one that didn't exist yet - takes effect
-			// without restarting the player.
-			m_playlists->ReloadIfChanged();
-
-			// The schedule only advances between sequences; a running sequence
-			// is always allowed to finish.
-			if (!m_player->IsPlaying())
 			{
-				m_playlists->UpdateStatus(std::string(), PlaybackStatus::Stopped);
-				m_playlists->CheckSchedule();
+				std::lock_guard const lock(m_mutex);
+
+				// Checked regularly rather than only at startup, so editing the
+				// config file - or adding one that didn't exist yet - takes effect
+				// without restarting the player.
+				if (tick % 5 == 0)
+				{
+					m_playlists->ReloadIfChanged();
+				}
+
+				// The schedule only advances between sequences; a running sequence
+				// is always allowed to finish.
+				if (!m_player->IsPlaying())
+				{
+					m_playlists->UpdateStatus(std::string(), PlaybackStatus::Stopped);
+					m_playlists->CheckSchedule();
+				}
 			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(500));
+			// Short, because this is also the dark gap between two songs.
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		}
 	}
 
@@ -203,6 +234,9 @@ void MiniPlayer::Run()
 	{
 		m_logger->info("Stop requested");
 	}
+
+	// Before the last stop, so no request can start something after it.
+	m_web.reset();
 
 	m_player->StopSequence();
 }

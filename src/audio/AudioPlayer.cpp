@@ -10,6 +10,8 @@
 
 struct AudioPlayer::Impl
 {
+	ma_context context{};
+	bool contextReady{ false };
 	ma_engine engine{};
 	ma_sound sound{};
 	bool engineReady{ false };
@@ -18,16 +20,60 @@ struct AudioPlayer::Impl
 
 AudioPlayer::AudioPlayer() : m_impl(std::make_unique<Impl>())
 {
-	if (ma_engine_init(nullptr, &m_impl->engine) != MA_SUCCESS)
-	{
-		auto logger = spdlog::get("miniplayer");
-		if (logger) logger->error("Unable to initialise the audio engine");
-		return;
-	}
-	m_impl->engineReady = true;
+	m_impl->contextReady = ma_context_init(nullptr, 0, nullptr, &m_impl->context) == MA_SUCCESS;
+
+	// The device itself is opened by the first Load(), by which time the
+	// configured one is known.
+	m_reopen = true;
 }
 
-AudioPlayer::~AudioPlayer()
+bool AudioPlayer::OpenEngine()
+{
+	auto logger = spdlog::get("miniplayer");
+	CloseEngine();
+	m_reopen = false;
+
+	ma_engine_config config = ma_engine_config_init();
+	ma_device_id chosen{};
+	if (m_impl->contextReady)
+	{
+		config.pContext = &m_impl->context;
+
+		if (!m_deviceName.empty())
+		{
+			ma_device_info* devices{ nullptr };
+			ma_uint32 count{ 0 };
+			if (ma_context_get_devices(&m_impl->context, &devices, &count, nullptr, nullptr) == MA_SUCCESS)
+			{
+				for (ma_uint32 i = 0; i < count; ++i)
+				{
+					if (m_deviceName == devices[i].name)
+					{
+						chosen = devices[i].id;
+						config.pPlaybackDeviceID = &chosen;
+					}
+				}
+			}
+			if (config.pPlaybackDeviceID == nullptr)
+			{
+				if (logger) logger->warn("Audio device '{}' not found, using the default", m_deviceName);
+				m_reopen = true; // look for it again next time
+			}
+		}
+	}
+
+	if (ma_engine_init(&config, &m_impl->engine) != MA_SUCCESS)
+	{
+		if (logger) logger->error("Unable to initialise the audio engine");
+		m_reopen = true;
+		return false;
+	}
+	m_impl->engineReady = true;
+	SetVolume(m_volume);
+	return true;
+}
+
+void AudioPlayer::CloseEngine()
 {
 	Unload();
 	if (m_impl->engineReady)
@@ -37,11 +83,56 @@ AudioPlayer::~AudioPlayer()
 	}
 }
 
+void AudioPlayer::SetVolume(int percent)
+{
+	m_volume = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
+	if (m_impl->engineReady)
+	{
+		ma_engine_set_volume(&m_impl->engine, static_cast<float>(m_volume) / 100.0f);
+	}
+}
+
+void AudioPlayer::SetDevice(std::string const& name)
+{
+	if (name != m_deviceName)
+	{
+		m_deviceName = name;
+		m_reopen = true;
+	}
+}
+
+std::vector<std::string> AudioPlayer::ListDevices()
+{
+	std::vector<std::string> names;
+	ma_device_info* devices{ nullptr };
+	ma_uint32 count{ 0 };
+	if (m_impl->contextReady &&
+		ma_context_get_devices(&m_impl->context, &devices, &count, nullptr, nullptr) == MA_SUCCESS)
+	{
+		for (ma_uint32 i = 0; i < count; ++i)
+		{
+			names.emplace_back(devices[i].name);
+		}
+	}
+	return names;
+}
+
+AudioPlayer::~AudioPlayer()
+{
+	CloseEngine();
+	if (m_impl->contextReady)
+	{
+		ma_context_uninit(&m_impl->context);
+	}
+}
+
 bool AudioPlayer::Load(std::string const& file)
 {
 	auto logger = spdlog::get("miniplayer");
 
-	if (!m_impl->engineReady)
+	// Also retried here after a failure, so a USB sound card that shows up
+	// late does not need a restart.
+	if ((m_reopen || !m_impl->engineReady) && !OpenEngine())
 	{
 		return false;
 	}

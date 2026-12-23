@@ -3,7 +3,9 @@
 
 #include <cstdint>
 #include <memory>
+#include <atomic>
 #include <string>
+#include <vector>
 
 // Thin wrapper over miniaudio. The playback cursor is the master clock for
 // musical sequences, so the lights follow the audio rather than a free-running
@@ -31,12 +33,28 @@ public:
 
     [[nodiscard]] uint64_t GetDurationMS() const;
 
+    // 0-100, applied immediately.
+    void SetVolume(int percent);
+
+    // Empty for the system default. Takes effect at the next Load().
+    void SetDevice(std::string const& name);
+    [[nodiscard]] std::vector<std::string> ListDevices();
+
+    // Reopens the device at the next Load(). Safe from the playback thread.
+    void RequestReopen() { m_reopen = true; }
+
     [[nodiscard]] bool IsLoaded() const { return m_loaded; }
 
 private:
+    bool OpenEngine();
+    void CloseEngine();
+
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     bool m_loaded{ false };
+    int m_volume{ 100 };
+    std::string m_deviceName;
+    std::atomic_bool m_reopen{ false };
 };
 
 #endif

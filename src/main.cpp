@@ -1,5 +1,6 @@
 #include "miniplayer.h"
 
+#include <charconv>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -10,13 +11,16 @@ namespace
 	void PrintUsage(char const* exe)
 	{
 		printf("mini_light_player - fseq show player\n\n");
-		printf("Usage: %s <show_folder> [sequence.fseq] [media_file] [--multisync] [--tui]\n\n", exe);
+		printf("Usage: %s <show_folder> [sequence.fseq] [media_file] [--multisync] [--tui]\n", exe);
+		printf("       %s <show_folder> --web[=port] [--multisync]\n\n", exe);
 		printf("  show_folder   xLights show directory holding xlights_networks.xml\n");
 		printf("  sequence.fseq optional sequence to play immediately; may be a path\n");
 		printf("                or a name relative to the show folder. Without it the\n");
 		printf("                player follows the schedules in mini_light_player.json\n");
 		printf("                (or scottplayer.json, for an existing show)\n");
 		printf("  media_file    optional audio file overriding the one named in the fseq\n");
+		printf("  --web[=port]  serve the web interface for uploading files and editing\n");
+		printf("                playlists and schedules, on port 8080 unless given\n");
 		printf("  --multisync   act as an FPP multisync master\n");
 		printf("  --tui         show a live terminal status dashboard instead of\n");
 		printf("                plain log lines (only in builds with TUI support)\n");
@@ -29,6 +33,7 @@ int main(int argc, char *argv[])
 
 	bool multisync{ false };
 	bool tui{ false };
+	int webPort{ 0 };
 	std::vector<std::string> positional;
 
 	for (int i = 1; i < argc; ++i)
@@ -41,6 +46,20 @@ int main(int argc, char *argv[])
 		else if (arg == "--tui")
 		{
 			tui = true;
+		}
+		else if (arg == "--web")
+		{
+			webPort = 8080;
+		}
+		else if (arg.rfind("--web=", 0) == 0)
+		{
+			char const* const end = arg.data() + arg.size();
+			auto const [parsed, error] = std::from_chars(arg.data() + 6, end, webPort);
+			if (error != std::errc() || parsed != end || webPort < 1 || webPort > 65535)
+			{
+				printf("Not a port number: %s\n", arg.c_str() + 6);
+				return 1;
+			}
 		}
 		else if (arg == "--help" || arg == "-h")
 		{
@@ -65,6 +84,12 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	if (webPort != 0 && (tui || positional.size() >= 2))
+	{
+		printf("--web cannot be combined with --tui or with playing a single sequence\n");
+		return 1;
+	}
+
 	try
 	{
 		MiniPlayer player(positional[0], tui);
@@ -73,6 +98,11 @@ int main(int argc, char *argv[])
 		if (positional.size() >= 2)
 		{
 			player.PlayOnce(positional[1], positional.size() >= 3 ? positional[2] : std::string());
+		}
+
+		if (webPort != 0)
+		{
+			player.StartWeb(webPort, multisync);
 		}
 
 		player.Run();

@@ -6,6 +6,7 @@
 #include <MinimalSocket/udp/UdpSocket.h>
 
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,7 +54,18 @@ public:
 		{
 			return false;
 		}
-		return m_socket->send(MinimalSocket::BufferViewConst{ reinterpret_cast<char const*>(data), len });
+		// MinimalSocket throws when the last packet was refused or there is no
+		// route, which is what a controller being rebooted looks like. That must
+		// not end the show for all the others, and the socket stays usable, so
+		// this one picks up again as soon as it is back.
+		try
+		{
+			return m_socket->send(MinimalSocket::BufferViewConst{ reinterpret_cast<char const*>(data), len });
+		}
+		catch (std::exception const&)
+		{
+			return false;
+		}
 	}
 
 private:

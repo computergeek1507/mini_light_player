@@ -12,9 +12,6 @@
 
 namespace
 {
-	// Short day names as written by the original Qt player, indexed by tm_wday.
-	constexpr std::array<char const*, 7> kDayNames{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-
 	// Preferred name first; scottplayer.json is what the original Qt player
 	// wrote, kept so existing shows load without renaming anything.
 	constexpr std::array<char const*, 2> kConfigFileNames{ "mini_light_player.json", "scottplayer.json" };
@@ -29,6 +26,19 @@ namespace
 		localtime_r(&now, &local);
 #endif
 		return local;
+	}
+
+	std::pair<std::chrono::year_month_day, std::chrono::milliseconds> LocalDateAndTime()
+	{
+		std::tm const local = LocalTimeNow();
+		return {
+			std::chrono::year{ local.tm_year + 1900 } /
+				std::chrono::month{ static_cast<unsigned>(local.tm_mon + 1) } /
+				std::chrono::day{ static_cast<unsigned>(local.tm_mday) },
+			std::chrono::hours{ local.tm_hour } +
+				std::chrono::minutes{ local.tm_min } +
+				std::chrono::seconds{ local.tm_sec }
+		};
 	}
 }
 
@@ -63,12 +73,17 @@ bool PlayListManager::LoadPlayLists(std::string const& configFolder)
 	return false;
 }
 
-void PlayListManager::SavePlayLists(std::string const& configFolder)
+bool PlayListManager::SavePlayLists(std::string const& configFolder)
 {
 	// Writes back to whichever file was loaded, or the preferred name for a
 	// show that had neither yet.
 	std::string const filepath = configFolder + "/" + m_configFileName;
-	SaveJsonFile(filepath);
+	if (!SaveJsonFile(filepath))
+	{
+		return false;
+	}
+	m_configPath = filepath;
+	return true;
 }
 
 void PlayListManager::PlaySequence(int playlist_index, int sequence_index)
@@ -235,6 +250,8 @@ void PlayListManager::LoadJsonFile(const std::string& jsonFile)
 		return;
 	}
 
+	m_configBroken = true;
+
 	nlohmann::json doc;
 	try
 	{
@@ -248,14 +265,19 @@ void PlayListManager::LoadJsonFile(const std::string& jsonFile)
 
 	try
 	{
-		m_playlists = doc.value("playlists", std::vector<PlayList>{});
-		m_schedules = doc.value("schedules", std::vector<Schedule>{});
+		// Both are read before either is replaced, so a file that is only half
+		// right leaves the running show as it was.
+		auto playlists = doc.value("playlists", std::vector<PlayList>{});
+		auto schedules = doc.value("schedules", std::vector<Schedule>{});
+		m_playlists = std::move(playlists);
+		m_schedules = std::move(schedules);
 	}
 	catch (nlohmann::json::exception const& ex)
 	{
 		m_logger->error("Unexpected contents in {}: {}", jsonFile, ex.what());
 		return;
 	}
+	m_configBroken = false;
 
 	for (auto const& playlist : m_playlists)
 	{
@@ -265,27 +287,46 @@ void PlayListManager::LoadJsonFile(const std::string& jsonFile)
 	m_logger->info("Loaded {} schedules", m_schedules.size());
 }
 
-void PlayListManager::SaveJsonFile(const std::string& jsonFile)
+bool PlayListManager::SaveJsonFile(const std::string& jsonFile)
 {
 	nlohmann::json doc;
 	doc["playlists"] = m_playlists;
 	doc["schedules"] = m_schedules;
 
-	std::ofstream output(jsonFile);
-	if (!output.is_open())
+	std::error_code renameError;
+	if (m_configBroken)
 	{
-		m_logger->error("Unable to write playlist file: {}", jsonFile);
-		return;
+		m_logger->warn("{} could not be read, keeping it as {}.bad", jsonFile, jsonFile);
+		std::filesystem::rename(jsonFile, jsonFile + ".bad", renameError);
+		m_configBroken = false;
 	}
 
-	output << doc.dump(4) << std::endl;
-	output.close();
+	// Written beside the real file and moved over it, so pulling the plug on a
+	// Pi mid-save cannot leave a half written show behind.
+	std::string const temporary = jsonFile + ".tmp";
+	{
+		std::ofstream output(temporary, std::ios::trunc);
+		output << doc.dump(4, ' ', false, nlohmann::json::error_handler_t::replace) << std::endl;
+		output.close();
+		if (!output)
+		{
+			m_logger->error("Unable to write playlist file: {}", temporary);
+			return false;
+		}
+	}
+	std::filesystem::rename(temporary, jsonFile, renameError);
+	if (renameError)
+	{
+		m_logger->error("Unable to replace {}: {}", jsonFile, renameError.message());
+		return false;
+	}
 	m_logger->info("Saved: {}", jsonFile);
 
 	// Record our own write, so ReloadIfChanged doesn't immediately reload the
 	// file we just wrote from our own in-memory state.
 	std::error_code ec;
 	m_configLastWrite = std::filesystem::last_write_time(jsonFile, ec);
+	return true;
 }
 
 bool PlayListManager::ReloadIfChanged()
@@ -416,24 +457,11 @@ std::vector<std::string> PlayListManager::GetPlayLists() const
 
 std::optional<std::reference_wrapper<Schedule const>> PlayListManager::GetActiveSchedule() const
 {
-	std::tm const local = LocalTimeNow();
-
-	auto const today = std::chrono::year{ local.tm_year + 1900 } /
-		std::chrono::month{ static_cast<unsigned>(local.tm_mon + 1) } /
-		std::chrono::day{ static_cast<unsigned>(local.tm_mday) };
-
-	auto const timeOfDay = std::chrono::hours{ local.tm_hour } +
-		std::chrono::minutes{ local.tm_min } +
-		std::chrono::seconds{ local.tm_sec };
-
-	std::string const dayName = kDayNames.at(local.tm_wday);
+	auto const [today, timeOfDay] = LocalDateAndTime();
 
 	for (auto const& schedule : m_schedules)
 	{
-		if (schedule.Enabled &&
-			schedule.CoversDate(today) &&
-			schedule.CoversTime(std::chrono::duration_cast<std::chrono::milliseconds>(timeOfDay)) &&
-			schedule.CoversDay(dayName))
+		if (schedule.IsActiveAt(today, timeOfDay))
 		{
 			return schedule;
 		}
@@ -441,16 +469,166 @@ std::optional<std::reference_wrapper<Schedule const>> PlayListManager::GetActive
 	return std::nullopt;
 }
 
+std::optional<NextStart> PlayListManager::GetNextStart() const
+{
+	auto const [today, timeOfDay] = LocalDateAndTime();
+
+	// A year and a bit, so a December show is still found in January.
+	for (int offset = 0; offset <= 400; ++offset)
+	{
+		std::chrono::year_month_day const date{ std::chrono::sys_days{ today } + std::chrono::days{ offset } };
+		std::optional<NextStart> best;
+		for (auto const& schedule : m_schedules)
+		{
+			if (!schedule.Enabled || !schedule.OpensOn(date) ||
+				(offset == 0 && schedule.StartTime <= timeOfDay) ||
+				(best && best->Time <= schedule.StartTime))
+			{
+				continue;
+			}
+			best = NextStart{ schedule.PlayListName, date, schedule.StartTime };
+		}
+		if (best)
+		{
+			return best;
+		}
+	}
+	return std::nullopt;
+}
+
+std::string PlayListManager::PutPlayList(std::string const& originalName, PlayList playlist)
+{
+	if (playlist.Name.empty())
+	{
+		return "Give the playlist a name.";
+	}
+	for (auto const& existing : m_playlists)
+	{
+		if (existing.Name == playlist.Name && existing.Name != originalName)
+		{
+			return "There is already a playlist called " + playlist.Name + ".";
+		}
+	}
+
+	if (originalName.empty())
+	{
+		m_playlists.push_back(std::move(playlist));
+		return {};
+	}
+
+	auto const found = std::find_if(m_playlists.begin(), m_playlists.end(),
+		[&](auto const& elem) { return elem.Name == originalName; });
+	if (found == m_playlists.end())
+	{
+		return "The playlist " + originalName + " no longer exists.";
+	}
+
+	for (auto& schedule : m_schedules)
+	{
+		if (schedule.PlayListName == originalName)
+		{
+			schedule.PlayListName = playlist.Name;
+		}
+	}
+	if (m_currentPlaylist == originalName)
+	{
+		m_currentPlaylist = playlist.Name;
+	}
+	*found = std::move(playlist);
+	return {};
+}
+
+std::string PlayListManager::RemovePlayList(std::string const& name)
+{
+	if (std::any_of(m_schedules.begin(), m_schedules.end(),
+		[&](auto const& schedule) { return schedule.PlayListName == name; }))
+	{
+		return name + " is used by a schedule. Remove it from the schedule first.";
+	}
+	auto const removed = std::erase_if(m_playlists, [&](auto const& elem) { return elem.Name == name; });
+	return removed > 0 ? std::string() : "The playlist " + name + " no longer exists.";
+}
+
+std::string PlayListManager::ScheduleKey(Schedule const& schedule)
+{
+	// Leaves out the end time, so moving the end of a show that was stopped by
+	// hand does not start it again.
+	return ScheduleJson::FormatTime(schedule.StartTime) + "|" + schedule.PlayListName;
+}
+
+bool PlayListManager::PlayManual(std::string const& name, std::vector<PlayListItem> items, int index, bool repeat)
+{
+	if (index < 0 || static_cast<size_t>(index) >= items.size())
+	{
+		return false;
+	}
+
+	m_manualName = name;
+	m_manualItems = std::move(items);
+	m_manualRepeat = repeat;
+	m_manualNext = static_cast<size_t>(index) + 1;
+	m_currentIdx = index;
+	m_mode = PlayMode::Manual;
+
+	m_logger->info("Playing by request: {}", name);
+	m_status = PlaybackStatus::Stopped;
+	if (!StartSequence(m_manualItems.at(index)))
+	{
+		m_mode = PlayMode::Idle;
+		m_retryAt = {};
+		return false;
+	}
+	return true;
+}
+
+void PlayListManager::StopPlaying()
+{
+	m_mode = PlayMode::Idle;
+	m_status = PlaybackStatus::Stopped;
+	m_currentPlaylist.clear();
+	m_nextSequenceIdx = 0;
+	if (auto const active = GetActiveSchedule(); active)
+	{
+		m_heldSchedule = ScheduleKey(active->get());
+		m_logger->info("Stopped by request, schedule for '{}' held until its window ends",
+			active->get().PlayListName);
+	}
+}
+
 void PlayListManager::CheckSchedule()
 {
-	if (m_status != PlaybackStatus::Stopped)
+	if (m_status != PlaybackStatus::Stopped || std::chrono::steady_clock::now() < m_retryAt)
 	{
 		return;
 	}
 
-	if (auto const match = GetActiveSchedule(); match)
+	auto const match = GetActiveSchedule();
+
+	// A hold only lasts as long as the window it was placed on.
+	if (IsScheduleHeld() && (!match || ScheduleKey(match->get()) != m_heldSchedule))
+	{
+		m_heldSchedule.clear();
+	}
+
+	if (m_mode == PlayMode::Manual)
+	{
+		if (m_manualNext >= m_manualItems.size() && m_manualRepeat)
+		{
+			m_manualNext = 0;
+		}
+		if (m_manualNext < m_manualItems.size())
+		{
+			m_currentIdx = static_cast<int>(m_manualNext);
+			StartSequence(m_manualItems.at(m_manualNext++));
+			return;
+		}
+		m_mode = PlayMode::Idle;
+	}
+
+	if (match && !IsScheduleHeld())
 	{
 		Schedule const& schedule = match->get();
+		m_mode = PlayMode::Schedule;
 
 		// Already inside this playlist, so just roll on to its next sequence.
 		if (schedule.PlayListName == m_currentPlaylist)
@@ -464,19 +642,25 @@ void PlayListManager::CheckSchedule()
 	}
 
 	// Nothing is scheduled now, so the next match starts from the top.
+	m_mode = PlayMode::Idle;
 	m_currentPlaylist.clear();
 	m_nextSequenceIdx = 0;
 }
 
-void PlayListManager::StartSequence(PlayListItem const& item)
+bool PlayListManager::StartSequence(PlayListItem const& item)
 {
 	if (!m_playHandler)
 	{
 		m_logger->error("No play handler set, cannot start {}", item.SequenceFile);
-		return;
+		return false;
+	}
+	if (!m_playHandler(item.SequenceFile, item.MediaFile))
+	{
+		m_retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		return false;
 	}
 	m_status = PlaybackStatus::Playing;
-	m_playHandler(item.SequenceFile, item.MediaFile);
+	return true;
 }
 
 void PlayListManager::PlayNextSequence()
@@ -498,6 +682,7 @@ void PlayListManager::PlayNextSequence()
 		m_nextSequenceIdx = 0;
 	}
 
+	m_currentIdx = m_nextSequenceIdx;
 	StartSequence(playlist.PlayListItems.at(m_nextSequenceIdx));
 
 	++m_nextSequenceIdx;
@@ -512,12 +697,14 @@ void PlayListManager::PlayNewPlaylist(std::string const& playlistName)
 	auto const& playlistRef = GetPlayList(playlistName);
 	if (!playlistRef)
 	{
+		m_retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 		m_logger->warn("Scheduled playlist not found: {}", playlistName);
 		return;
 	}
 
 	if (playlistRef->get().PlayListItems.empty())
 	{
+		m_retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(10);
 		m_logger->warn("Scheduled playlist '{}' is empty", playlistName);
 		return;
 	}

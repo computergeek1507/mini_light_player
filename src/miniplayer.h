@@ -8,7 +8,10 @@
 #include "spdlog/common.h"
 
 #include <memory>
+#include <mutex>
 #include <filesystem>
+
+class WebServer;
 
 #ifdef MINIPLAYER_ENABLE_TUI
 class RingBufferSink;
@@ -24,7 +27,8 @@ public:
 
     // Starts a sequence. sequence and media may be absolute paths or names
     // relative to the show folder.
-    void Play(std::string const& sequence, std::string const& media = std::string());
+    // Returns whether it started.
+    bool Play(std::string const& sequence, std::string const& media = std::string());
 
     // Plays a single sequence and then exits, rather than following schedules.
     void PlayOnce(std::string const& sequence, std::string const& media = std::string());
@@ -34,6 +38,10 @@ public:
 
     // Acts as an FPP multisync master, driving remote players.
     void SetMultisync(bool enabled) { m_player->SetMultisync(enabled); }
+
+    // Serves the web interface. Throws if the port cannot be opened.
+    // forceMultisync is the command line switch, which wins over the setting.
+    void StartWeb(int port, bool forceMultisync);
 
 private:
     // Resolves a possibly-relative name against the show folder, searching the
@@ -47,6 +55,13 @@ private:
     std::string m_showfolder;
     bool m_oneShot{ false };
     bool m_tuiMode{ false };
+
+    // Guards m_player and m_playlists between Run() and the web handlers.
+    // Never taken by the playback thread, which may be joined under it.
+    std::mutex m_mutex;
+
+    // Last, so it stops serving before anything it uses is destroyed.
+    std::unique_ptr<WebServer> m_web;
 
 #ifdef MINIPLAYER_ENABLE_TUI
     // A full-screen dashboard can't share a terminal with plain log lines, so

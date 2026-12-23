@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mini Light Player</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f2438'/%3E%3Ccircle cx='8' cy='16' r='4' fill='%23ff5a4d'/%3E%3Ccircle cx='17' cy='16' r='4' fill='%23ffc247'/%3E%3Ccircle cx='26' cy='16' r='3' fill='%2348d597'/%3E%3C/svg%3E">
+<style>
+:root {
+  --night: #0f2438; --night-2: #1b3750; --night-ink: #eaf2f9; --night-soft: #a3b9cc;
+  --frost: #e8eef4; --card: #ffffff; --ink: #14283b; --soft: #52687c; --line: #cbd7e2;
+  --spruce: #17694c; --spruce-ink: #ffffff; --stop: #b3261e; --amber: #ffc247;
+  --warn-bg: #fff0cc; --warn-ink: #5a3d00;
+  --head: ui-rounded, "SF Pro Rounded", "Avenir Next", "Segoe UI Variable Display", "Trebuchet MS", sans-serif;
+  --body: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", Roboto, "Noto Sans", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --frost: #16202a; --card: #202d39; --ink: #e6eef5; --soft: #a2b4c4; --line: #3a4b5a;
+    --spruce: #5cc79d; --spruce-ink: #07261a; --stop: #ff8a80; --warn-bg: #4a3a12; --warn-ink: #ffe2a1;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--frost); color: var(--ink); font: 1rem/1.45 var(--body); padding-bottom: 5rem; }
+h1, h2, h3, p { margin: 0; }
+h2 { font: 600 1.375rem/1.2 var(--head); }
+h3 { font: 600 1.0625rem/1.3 var(--head); }
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+.wrap { max-width: 62rem; margin: 0 auto; padding: 0 1rem; }
+
+/* Now playing: the night sky with the string of lights in it */
+header { background: var(--night); color: var(--night-ink); position: sticky; top: 0; z-index: 5; }
+header .wrap { padding-top: .9rem; padding-bottom: .8rem; }
+.now { display: flex; gap: .75rem 1rem; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.now-text { flex: 1 1 14rem; min-width: 0; }
+.now h1 { font: 600 1.375rem/1.2 var(--head); overflow-wrap: anywhere; }
+.now p { color: var(--night-soft); overflow-wrap: anywhere; }
+.string { display: block; width: 100%; height: 1.5rem; margin-top: .4rem; }
+.string path { stroke: #35536d; stroke-width: 1.5; fill: none; }
+.string circle { fill: #35536d; }
+.string .lit:nth-of-type(5n+1) { fill: #ff5a4d; } .string .lit:nth-of-type(5n+2) { fill: #ffc247; }
+.string .lit:nth-of-type(5n+3) { fill: #48d597; } .string .lit:nth-of-type(5n+4) { fill: #5aa9ff; }
+.string .lit:nth-of-type(5n) { fill: #fff6df; }
+.times { display: flex; justify-content: space-between; color: var(--night-soft); font-variant-numeric: tabular-nums; font-size: .9375rem; }
+header .btn { background: var(--night-2); border-color: transparent; color: var(--night-ink); }
+
+/* Sections nav: under the header on a wide screen, at the thumb on a phone */
+nav { background: var(--night-2); }
+nav .wrap { display: flex; gap: .25rem; }
+nav a { color: var(--night-soft); text-decoration: none; padding: .65rem 1rem; font-weight: 500; border-bottom: 3px solid transparent; }
+nav a[aria-current] { color: var(--night-ink); border-color: var(--amber); }
+@media (max-width: 40rem) {
+  nav { position: fixed; bottom: 0; left: 0; right: 0; z-index: 6; padding-bottom: env(safe-area-inset-bottom); }
+  nav .wrap { padding: 0; } nav a { flex: 1; text-align: center; padding: .85rem .1rem; border-bottom: 0; border-top: 3px solid transparent; }
+}
+
+main.wrap { padding-top: 1.25rem; }
+/* Too tall to pin on a phone */
+@media (max-width: 40rem) { header { position: static; } }
+.bar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; margin-bottom: .9rem; }
+.btn { min-height: 2.75rem; padding: .4rem 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--card); cursor: pointer; font-weight: 500; }
+.btn.go { background: var(--spruce); border-color: var(--spruce); color: var(--spruce-ink); }
+.btn.bad { color: var(--stop); }
+.btn:disabled { opacity: .45; cursor: default; }
+.icon { min-width: 2.75rem; padding: .4rem; }
+.row-actions { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+.soft { color: var(--soft); } .small { font-size: .9375rem; }
+.notice { background: var(--warn-bg); color: var(--warn-ink); padding: .7rem 1rem; border-radius: .5rem; margin-bottom: 1rem; }
+.empty { border: 2px dashed var(--line); border-radius: .5rem; padding: 1.5rem 1rem; color: var(--soft); }
+
+/* Rows sit on one sheet, split by rules */
+.sheet { background: var(--card); border-top: 3px solid var(--night); margin: 0 0 1.5rem; padding: 0; list-style: none; }
+.sheet > li, .sheet > .line { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; padding: .7rem 1rem; border-bottom: 1px solid var(--line); }
+.sheet .what { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.sheet .what strong { font-weight: 600; }
+.sheet .playing { box-shadow: inset 5px 0 var(--amber); }
+.missing { color: var(--stop); }
+.off { opacity: .6; }
+
+.split { display: grid; gap: 1.25rem; }
+@media (min-width: 52rem) { .split { grid-template-columns: 17rem 1fr; align-items: start; } }
+.pick { width: 100%; text-align: left; background: none; border: 0; cursor: pointer; padding: .7rem 1rem; min-height: 2.75rem; }
+.pick[aria-current] { box-shadow: inset 5px 0 var(--spruce); font-weight: 600; }
+.sheet.lists > li { padding: 0; }
+
+label.field { display: block; margin-bottom: 1rem; font-weight: 500; }
+.field input, .field select, .field-in { display: block; width: 100%; margin-top: .25rem; }
+input[type=text], input[type=time], input[type=date], input[type=search], select { min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid var(--soft); border-radius: .35rem; background: var(--card); max-width: 100%; }
+input[type=checkbox] { width: 1.25rem; height: 1.25rem; accent-color: var(--spruce); flex: none; margin: 0; }
+input[type=range] { accent-color: var(--amber); }
+.check { display: flex; gap: .6rem; align-items: center; min-height: 2.75rem; cursor: pointer; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1rem; }
+.days { display: grid; grid-template-columns: repeat(7, minmax(0, 3.25rem)); gap: .35rem; border: 0; padding: 0; margin: 0 0 1rem; }
+.days legend { font-weight: 500; padding: 0; margin-bottom: .25rem; }
+.days label { position: relative; }
+.days input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.days span { display: grid; place-items: center; min-height: 2.75rem; border: 1px solid var(--soft); border-radius: .35rem; }
+.days input:checked + span { background: var(--spruce); border-color: var(--spruce); color: var(--spruce-ink); }
+.days input:focus-visible + span { outline: 3px solid var(--amber); outline-offset: 2px; }
+
+.drop { border: 2px dashed var(--soft); border-radius: .5rem; padding: 1.25rem 1rem; margin-bottom: 1.25rem; display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: center; }
+.drop.over { border-color: var(--spruce); background: var(--card); }
+.drop p { flex: 1 1 15rem; }
+progress { width: 100%; height: .6rem; accent-color: var(--spruce); }
+
+dialog { border: 0; border-top: 5px solid var(--amber); background: var(--card); color: var(--ink); width: min(32rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1.25rem; overflow: auto; }
+dialog::backdrop { background: rgb(8 20 32 / .65); }
+dialog h2 { margin-bottom: 1rem; }
+.end { display: flex; flex-wrap: wrap; gap: .6rem; justify-content: flex-end; margin-top: 1rem; }
+.choices { max-height: 45dvh; overflow: auto; border: 1px solid var(--line); margin-top: .75rem; }
+.choices .check { padding: .3rem .75rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+#toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: 5rem; background: var(--night); color: var(--night-ink); border: 1px solid var(--night-soft); padding: .7rem 1rem; border-radius: .5rem; z-index: 9; max-width: calc(100vw - 2rem); }
+#toast.bad { background: #8f1d16; color: #fff; }
+.vol { display: flex; align-items: center; gap: .5rem; color: var(--night-soft); }
+.vol input { width: 7rem; }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="now">
+      <div class="now-text"><h1 id="title">Connecting</h1><p id="detail"></p></div>
+      <div class="row-actions">
+        <label class="vol">Volume <input type="range" id="volume" min="0" max="100"></label>
+        <button class="btn" id="resume" hidden>Resume schedule</button>
+        <button class="btn" id="skip" hidden>Skip</button>
+        <button class="btn" id="stop" hidden>Stop</button>
+      </div>
+    </div>
+    <svg class="string" id="string" viewBox="0 0 1000 24" preserveAspectRatio="none" role="progressbar" aria-label="Sequence progress" aria-valuemin="0" aria-valuemax="100"></svg>
+    <div class="times"><span id="elapsed"></span><span id="clock"></span><span id="total"></span></div>
+  </div>
+  <nav aria-label="Sections"><div class="wrap">
+    <a href="#playlists">Playlists</a><a href="#schedule">Schedule</a><a href="#files">Files</a><a href="#settings">Settings</a>
+  </div></nav>
+</header>
+<main class="wrap">
+  <p class="notice" id="notice" role="status" hidden></p>
+  <div id="view"></div>
+</main>
+<input type="file" id="chooser" multiple hidden>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog"></dialog>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const ALWAYS = ['2020-01-01', '2099-12-31'];
+const PIXELS = 50;
+let show = { playlists: [], schedules: [] }, files = [], status = null;
+let selected = null, uploads = [], uploading = false;
+
+// Everything shown goes through here as text, never as markup, because file
+// and playlist names can contain anything.
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'class' || key.includes('-') || key === 'for') el.setAttribute(key === 'class' ? 'class' : key, value);
+    else el[key] = value;
+  }
+  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
+  return el;
+}
+const button = (label, onclick, cls = '', extra = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick, ...extra }, label);
+
+async function api(method, path, body) {
+  let res;
+  try {
+    res = await fetch(path, { method, headers: { 'X-Mini-Player': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch { throw new Error('Cannot reach the player. Check that it is switched on.'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'The player could not do that.');
+  return data;
+}
+let toastTimer;
+function toast(text, bad) {
+  $('toast').textContent = text; $('toast').className = bad ? 'bad' : ''; $('toast').hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, bad ? 7000 : 2500);
+}
+// Runs an action, reports a failure, and says whether it worked.
+async function attempt(action, done) {
+  try { await action(); if (done) toast(done); return true; }
+  catch (e) { toast(e.message, true); return false; }
+}
+
+const clip = ms => { const s = Math.floor((ms || 0) / 1000); return (s >= 3600 ? Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') : Math.floor(s / 60)) + ':' + String(s % 60).padStart(2, '0'); };
+const bytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.ceil(n / 1e3) + ' KB';
+const count = (n, one) => n + ' ' + one + (n === 1 ? '' : 's');
+const base = path => (path || '').split(/[\\/]/).pop();
+const stem = path => base(path).replace(/\.[^.]*$/, '');
+const clockTime = t => { const [a, b] = t.split(':').map(Number); return new Date(2000, 0, 1, a % 24, b).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
+const localDate = d => { const [y, m, day] = d.split('-').map(Number); return new Date(y, m - 1, day); };
+const dayText = d => localDate(d).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+// The player looks files up by path first and then by bare name.
+const findFile = (ref, kind) => {
+  const path = (ref || '').replaceAll('\\', '/');
+  const of = files.filter(f => f.kind === kind);
+  return of.find(f => f.path === path) || of.find(f => f.name === base(path));
+};
+const fileOf = item => findFile(item.seq, 'sequence');
+const audioOf = item => { const want = item.media || fileOf(item)?.media; return want ? { want: base(want), file: findFile(want, 'audio') } : null; };
+
+/* ---- Header ---- */
+const SVG = 'http://www.w3.org/2000/svg';
+function buildString() {
+  const wire = document.createElementNS(SVG, 'path');
+  let d = 'M0 6';
+  for (let i = 0; i < 10; i++) d += ` q50 14 100 0`;
+  wire.setAttribute('d', d);
+  $('string').append(wire);
+  for (let i = 0; i < PIXELS; i++) {
+    const x = (i + .5) * 1000 / PIXELS, t = (x % 100) / 100;
+    const c = document.createElementNS(SVG, 'circle');
+    c.setAttribute('cx', x); c.setAttribute('cy', 6 + 28 * t * (1 - t) + 3);
+    $('string').append(c);
+  }
+  // The drawing stretches with the page, so the pixels are kept round here.
+  const shape = () => {
+    const box = $('string').getBoundingClientRect(); if (!box.width) return;
+    const w = 1000 / box.width, high = 24 / box.height, r = Math.min(4.2, box.width / PIXELS * .4);
+    $('string').setAttribute('viewBox', '0 0 1000 24');
+    for (const c of $('string').querySelectorAll('circle')) c.setAttribute('transform', `translate(${c.getAttribute('cx')} ${c.getAttribute('cy')}) scale(${w * r} ${high * r}) translate(${-c.getAttribute('cx')} ${-c.getAttribute('cy')})`), c.setAttribute('r', 1);
+  };
+  new ResizeObserver(shape).observe($('string'));
+}
+function nextText(s) {
+  if (!s.next) return show.schedules.length ? 'No more scheduled shows' : 'Nothing scheduled';
+  const today = s.time.slice(0, 10), days = Math.round((localDate(s.next.date) - localDate(today)) / 864e5);
+  const day = days === 0 ? 'today' : days === 1 ? 'tomorrow' : days < 7 ? localDate(s.next.date).toLocaleDateString([], { weekday: 'long' }) : dayText(s.next.date);
+  return `${s.next.playList} starts ${day} at ${clockTime(s.next.time)}`;
+}
+let lastPlaying = '';
+function paintStatus() {
+  const s = status;
+  document.title = s.playing ? stem(s.sequence) + ' on Mini Light Player' : 'Mini Light Player';
+  $('title').textContent = s.playing ? stem(s.sequence) : 'Nothing playing';
+  let detail = nextText(s);
+  if (s.playing) detail = (s.playlist ? `From ${s.playlist}` : 'Playing once') + (s.repeat ? ', repeating' : '') + (s.media ? `, with ${s.media}` : ', no sound');
+  else if (s.held && s.active) detail = `${s.active.playList} is stopped until its schedule ends at ${clockTime(s.active.endTime)}`;
+  $('detail').textContent = detail;
+  const part = s.playing && s.durationMs ? Math.min(1, s.elapsedMs / s.durationMs) : 0;
+  $('string').querySelectorAll('circle').forEach((c, i) => c.classList.toggle('lit', s.playing && i <= part * PIXELS));
+  $('string').setAttribute('aria-valuenow', Math.round(part * 100));
+  $('elapsed').textContent = s.playing ? clip(s.elapsedMs) : '';
+  $('total').textContent = s.playing ? clip(s.durationMs) : '';
+  $('clock').textContent = 'Player clock ' + clockTime(s.time.slice(11)) ;
+  $('stop').hidden = !(s.playing || s.mode !== 'idle');
+  $('skip').hidden = !s.playing || !s.playlist;
+  $('resume').hidden = !(s.held && s.active) || s.playing;
+  if (document.activeElement !== $('volume')) $('volume').value = s.volume;
+  const notice = s.outputs === 0 ? 'No controllers are set up yet. Upload xlights_networks.xml from your xLights show folder on the Files page.' : s.message;
+  $('notice').hidden = !notice; $('notice').textContent = notice || '';
+  const playing = s.playing ? s.playlist + '/' + s.index : '';
+  if (playing !== lastPlaying) { lastPlaying = playing; markPlaying(); }
+}
+function markPlaying() {
+  document.querySelectorAll('[data-item]').forEach(li => li.classList.toggle('playing', li.dataset.item === lastPlaying));
+}
+let polling = false;
+async function poll() {
+  if (polling) return; polling = true;
+  try { status = await api('GET', '/api/status'); paintStatus(); }
+  catch (e) { $('title').textContent = 'Player not responding'; $('detail').textContent = 'Trying again'; }
+  polling = false;
+}
+const command = (path, body) => attempt(async () => { status = await api('POST', path, body || {}); paintStatus(); });
+$('stop').onclick = () => command('/api/stop');
+$('skip').onclick = () => command('/api/skip');
+$('resume').onclick = () => command('/api/resume');
+$('volume').onchange = e => attempt(() => api('PUT', '/api/settings', { volume: +e.target.value }));
+
+/* ---- Data ---- */
+async function load() {
+  [show, files] = await Promise.all([api('GET', '/api/show'), api('GET', '/api/files')]);
+}
+async function refresh() { if (await attempt(load)) render(); }
+
+/* ---- Dialogs ---- */
+function openDialog(title, content, action, onconfirm, danger) {
+  const form = h('form', { onsubmit: async e => { e.preventDefault(); if (await onconfirm() !== false) $('dialog').close(); } },
+    h('h2', {}, title), content,
+    h('div', { class: 'end' }, button('Cancel', () => $('dialog').close()), h('button', { class: 'btn ' + (danger ? 'bad' : 'go') }, action)));
+  $('dialog').replaceChildren(form); $('dialog').showModal();
+}
+
+/* ---- Playlists ---- */
+async function savePlaylist(original, playlist) {
+  const ok = await attempt(() => api('POST', '/api/playlists', { original, ...playlist }));
+  if (ok) selected = playlist.name;
+  await refresh();
+  return ok;
+}
+function newPlaylist() {
+  const name = h('input', { type: 'text', required: true, maxLength: 80 });
+  openDialog('New playlist', h('label', { class: 'field' }, 'Name', name), 'Create playlist', async () => {
+    const wanted = name.value.trim(); if (!wanted) return false;
+    if (!await attempt(() => api('POST', '/api/playlists', { original: '', name: wanted, items: [] }))) return false;
+    selected = wanted; await refresh();
+  });
+}
+function renamePlaylist(list) {
+  const name = h('input', { type: 'text', required: true, maxLength: 80, value: list.name });
+  openDialog('Rename playlist', h('label', { class: 'field' }, 'Name', name), 'Rename playlist',
+    async () => { const wanted = name.value.trim(); return wanted ? await savePlaylist(list.name, { name: wanted, items: list.items }) : false; });
+}
+function addSequences(list) {
+  const available = files.filter(f => f.kind === 'sequence');
+  const boxes = available.map(f => ({ f, box: h('input', { type: 'checkbox' }) }));
+  const rows = boxes.map(({ f, box }) => h('label', { class: 'check' }, box, h('span', {}, stem(f.name) + ' ', h('span', { class: 'soft small' }, clip(f.durationMs)))));
+  const search = h('input', { type: 'search', class: 'field-in', placeholder: 'Find a sequence', 'aria-label': 'Find a sequence',
+    oninput: () => rows.forEach((row, i) => row.hidden = !available[i].name.toLowerCase().includes(search.value.toLowerCase())) });
+  openDialog('Add sequences to ' + list.name, h('div', {}, search, h('div', { class: 'choices' }, rows)), 'Add to playlist', () => {
+    const picked = boxes.filter(b => b.box.checked).map(b => ({ seq: b.f.path, media: '' }));
+    return picked.length ? savePlaylist(list.name, { name: list.name, items: [...list.items, ...picked] }) : false;
+  });
+}
+function chooseAudio(list, index) {
+  const item = list.items[index], recorded = fileOf(item)?.media;
+  const current = item.media ? findFile(item.media, 'audio')?.path ?? item.media : '';
+  const options = files.filter(f => f.kind === 'audio').map(f => h('option', { value: f.path }, f.name));
+  if (current && !options.some(o => o.value === current)) options.push(h('option', { value: current }, base(current) + ' (missing)'));
+  const select = h('select', {}, h('option', { value: '' }, recorded ? `Set by the sequence: ${recorded}` : 'Set by the sequence: none'), options);
+  select.value = current;
+  openDialog('Audio for ' + stem(item.seq), h('label', { class: 'field' }, 'Audio file', select), 'Save audio',
+    () => savePlaylist(list.name, { name: list.name, items: list.items.map((it, i) => i === index ? { ...it, media: select.value } : it) }));
+}
+function viewPlaylists() {
+  if (!show.playlists.some(p => p.name === selected)) selected = show.playlists[0]?.name ?? null;
+  const list = show.playlists.find(p => p.name === selected);
+  const top = h('div', { class: 'bar' }, h('h2', {}, 'Playlists'), button('New playlist', newPlaylist, list ? '' : 'go'));
+  if (!list) return [top, h('p', { class: 'empty' }, files.some(f => f.kind === 'sequence')
+    ? 'Create a playlist, then add your sequences to it in the order they should play.'
+    : 'Upload your sequences on the Files page first, then create a playlist here.')];
+
+  const length = p => p.items.reduce((sum, it) => sum + (fileOf(it)?.durationMs || 0), 0);
+  const change = items => savePlaylist(list.name, { name: list.name, items });
+  const move = (i, by) => { const items = [...list.items]; [items[i], items[i + by]] = [items[i + by], items[i]]; change(items); };
+  const repeat = h('input', { type: 'checkbox', id: 'repeat' });
+
+  const rows = list.items.map((item, i) => {
+    const file = fileOf(item), audio = audioOf(item), name = stem(item.seq);
+    return h('li', { 'data-item': list.name + '/' + i },
+      h('div', { class: 'what' }, h('strong', {}, name), ' ', file && h('span', { class: 'soft small' }, clip(file.durationMs)),
+        h('div', { class: 'small ' + (!file || (audio && !audio.file) ? 'missing' : 'soft') },
+          !file ? `${base(item.seq)} is not in the show folder` : !audio ? 'No audio' : audio.file ? audio.file.name : `${audio.want} is not uploaded, plays without sound`)),
+      h('div', { class: 'row-actions' },
+        button('Play', () => command('/api/play', { playlist: list.name, index: i, repeat: repeat.checked }), '', { disabled: !file, 'aria-label': 'Play from ' + name }),
+        button('Audio', () => chooseAudio(list, i), '', { 'aria-label': 'Audio for ' + name }),
+        button('↑', () => move(i, -1), 'icon', { disabled: i === 0, 'aria-label': `Move ${name} up` }),
+        button('↓', () => move(i, 1), 'icon', { disabled: i === list.items.length - 1, 'aria-label': `Move ${name} down` }),
+        button('Remove', () => change(list.items.filter((_, j) => j !== i)), '', { 'aria-label': `Remove ${name} from playlist` })));
+  });
+
+  return [top, h('div', { class: 'split' },
+    h('ul', { class: 'sheet lists' }, show.playlists.map(p => h('li', {}, h('button', { type: 'button', class: 'pick', 'aria-current': p.name === selected ? 'true' : null, onclick: () => { selected = p.name; render(); } },
+      p.name, h('div', { class: 'soft small' }, `${count(p.items.length, 'sequence')}, ${clip(length(p))}`))))),
+    h('section', {},
+      h('div', { class: 'bar' }, h('h3', {}, list.name), h('div', { class: 'row-actions' },
+        h('label', { class: 'check' }, repeat, 'Repeat'),
+        button('Play playlist', () => command('/api/play', { playlist: list.name, repeat: repeat.checked }), 'go', { disabled: !list.items.length }))),
+      rows.length ? h('ul', { class: 'sheet' }, rows) : h('p', { class: 'empty' }, 'This playlist is empty. Add sequences in the order they should play.'),
+      h('div', { class: 'row-actions', style: 'margin-top:.9rem' },
+        files.some(f => f.kind === 'sequence') ? button('Add sequences', () => addSequences(list), rows.length ? '' : 'go') : button('Go to Files', () => location.hash = 'files'),
+        button('Rename', () => renamePlaylist(list)),
+        button('Delete playlist', () => openDialog(`Delete ${list.name}?`, h('p', {}, 'The sequences in it stay in Files.'), 'Delete playlist', async () => {
+          if (!await attempt(() => api('POST', '/api/playlists/delete', { name: list.name }))) return false;
+          await refresh();
+        }, true), 'bad'))))];
+}
+
+/* ---- Schedule ---- */
+async function saveSchedules(schedules) {
+  const ok = await attempt(() => api('PUT', '/api/schedules', schedules));
+  if (ok) await refresh();
+  return ok;
+}
+const daysText = days => !days.length || days.length === 7 ? 'Every day'
+  : days.length === 5 && !days.includes('Sat') && !days.includes('Sun') ? 'Weekdays'
+  : days.length === 2 && days.includes('Sat') && days.includes('Sun') ? 'Weekends'
+  : DAYS.filter(d => days.includes(d)).join(', ');
+const always = s => s.startDate <= ALWAYS[0] && s.endDate >= ALWAYS[1];
+function editSchedule(index) {
+  const old = show.schedules[index] || { playList: selected || show.playlists[0].name, enabled: true, startDate: ALWAYS[0], endDate: ALWAYS[1], startTime: '17:00:00.000', endTime: '22:00:00.000', days: DAYS };
+  const today = status ? status.time.slice(0, 10) : ALWAYS[0];
+  const list = h('select', {}, show.playlists.map(p => h('option', { value: p.name }, p.name)));
+  list.value = old.playList;
+  const start = h('input', { type: 'time', required: true, value: old.startTime.slice(0, 5) });
+  const end = h('input', { type: 'time', required: true, value: old.endTime.startsWith('24') ? '00:00' : old.endTime.slice(0, 5) });
+  const boxes = DAYS.map(d => h('input', { type: 'checkbox', checked: !old.days.length || old.days.includes(d), 'aria-label': d }));
+  const limited = h('input', { type: 'checkbox', checked: !always(old), onchange: () => dates.hidden = !limited.checked });
+  const from = h('input', { type: 'date', value: always(old) ? today : old.startDate }), until = h('input', { type: 'date', value: always(old) ? today.slice(0, 4) + '-12-31' : old.endDate });
+  const dates = h('div', { class: 'two', hidden: always(old) }, h('label', { class: 'field' }, 'First day', from), h('label', { class: 'field' }, 'Last day', until));
+  openDialog(show.schedules[index] ? 'Edit schedule' : 'New schedule', h('div', {},
+    h('label', { class: 'field' }, 'Playlist', list),
+    h('fieldset', { class: 'days' }, h('legend', {}, 'Days'), DAYS.map((d, i) => h('label', {}, boxes[i], h('span', {}, d)))),
+    h('div', { class: 'two' }, h('label', { class: 'field' }, 'Start', start), h('label', { class: 'field' }, 'End', end)),
+    h('p', { class: 'soft small' }, 'An end before the start runs past midnight. The song playing at the end time always finishes.'),
+    h('label', { class: 'check' }, limited, 'Only between certain dates'), dates), 'Save schedule', () => {
+      const days = DAYS.filter((_, i) => boxes[i].checked);
+      if (!days.length) { toast('Pick at least one day.', true); return false; }
+      const seconds = (input, before) => before.slice(0, 5) === input.value ? before : input.value + ':00.000';
+      const changed = { ...old, playList: list.value, days, startTime: seconds(start, old.startTime),
+        // Midnight as an end means the end of the day, not its beginning.
+        endTime: end.value === '00:00' ? '24:00:00.000' : seconds(end, old.endTime),
+        startDate: limited.checked ? from.value : ALWAYS[0], endDate: limited.checked ? until.value : ALWAYS[1] };
+      const all = [...show.schedules];
+      if (show.schedules[index]) all[index] = changed; else all.push(changed);
+      return saveSchedules(all);
+    });
+}
+function viewSchedule() {
+  const all = show.schedules;
+  const top = h('div', { class: 'bar' }, h('h2', {}, 'Schedule'), show.playlists.length ? button('New schedule', () => editSchedule(-1), 'go') : null);
+  if (!all.length) return [top, h('p', { class: 'empty' }, show.playlists.length
+    ? 'Nothing is scheduled. Add a schedule to have a playlist start by itself and repeat until its end time.'
+    : 'Create a playlist first, then come back to choose when it runs.')];
+  const move = (i, by) => { const s = [...all]; [s[i], s[i + by]] = [s[i + by], s[i]]; saveSchedules(s); };
+  return [top,
+    all.length > 1 && h('p', { class: 'soft small', style: 'margin-bottom:.75rem' }, 'Where two overlap, the one higher in the list plays.'),
+    h('ul', { class: 'sheet' }, all.map((s, i) => {
+      const overnight = s.endTime < s.startTime;
+      return h('li', { class: s.enabled ? '' : 'off' },
+        h('div', { class: 'what' }, h('strong', {}, s.playList),
+          h('div', {}, daysText(s.days) + (s.startTime.startsWith('00:00') && s.endTime.startsWith('24') ? ', all day' : `, ${clockTime(s.startTime)} to ${s.endTime.startsWith('24') ? 'midnight' : clockTime(s.endTime)}${overnight ? ' the next day' : ''}`)),
+          !always(s) && h('div', { class: 'soft small' }, `${dayText(s.startDate)} to ${dayText(s.endDate)}`)),
+        h('div', { class: 'row-actions' },
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.enabled, onchange: e => saveSchedules(all.map((x, j) => j === i ? { ...x, enabled: e.target.checked } : x)) }), 'On'),
+          button('Edit', () => editSchedule(i)),
+          button('↑', () => move(i, -1), 'icon', { disabled: i === 0, 'aria-label': 'Move up' }),
+          button('↓', () => move(i, 1), 'icon', { disabled: i === all.length - 1, 'aria-label': 'Move down' }),
+          button('Delete', () => openDialog('Delete this schedule?', h('p', {}, `${s.playList} will no longer start by itself at ${clockTime(s.startTime)}.`), 'Delete schedule', () => saveSchedules(all.filter((_, j) => j !== i)), true), 'bad')));
+    }))];
+}
+
+/* ---- Files ---- */
+function queue(list) {
+  for (const file of list) {
+    const usable = /\.(fseq|mp3|wav|flac)$/i.test(file.name) || file.name.toLowerCase() === 'xlights_networks.xml';
+    uploads.push({ file, sent: 0, error: usable ? '' : 'Not a type this player can use. It takes fseq, mp3, wav and flac files, and xlights_networks.xml.', done: false });
+  }
+  if (location.hash !== '#files') location.hash = 'files'; else render();
+  pump();
+}
+async function pump() {
+  if (uploading) return; uploading = true;
+  for (let job; (job = uploads.find(u => !u.done && !u.error));) {
+    await new Promise(finish => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', '/api/files?name=' + encodeURIComponent(job.file.name));
+      xhr.setRequestHeader('X-Mini-Player', '1');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = e => { job.sent = e.loaded; if (job.bar) job.bar.value = e.loaded; };
+      xhr.onload = () => {
+        if (xhr.status === 200) job.done = true;
+        else { try { job.error = JSON.parse(xhr.responseText).error; } catch { } job.error ||= 'The upload failed.'; }
+        finish();
+      };
+      xhr.onerror = () => { job.error = 'The connection was lost. Try this file again.'; finish(); };
+      xhr.send(job.file);
+    });
+    try { files = await api('GET', '/api/files'); } catch { }
+    if (view() === 'files') render();
+  }
+  uploading = false;
+  const good = uploads.filter(u => u.done).length;
+  if (good) toast(`Uploaded ${count(good, 'file')}`);
+  uploads = uploads.filter(u => u.error);
+  if (view() === 'files') render();
+  poll();
+}
+addEventListener('beforeunload', e => { if (uploading) e.preventDefault(); });
+$('chooser').onchange = e => { queue([...e.target.files]); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); document.querySelector('.drop')?.classList.add('over'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.querySelector('.drop')?.classList.remove('over'); });
+addEventListener('drop', e => { e.preventDefault(); document.querySelector('.drop')?.classList.remove('over'); if (e.dataTransfer.files.length) queue([...e.dataTransfer.files]); });
+
+function deleteFile(f) {
+  const users = show.playlists.filter(p => p.items.some(it => (f.kind === 'sequence' ? fileOf(it) : audioOf(it)?.file) === f)).map(p => p.name);
+  openDialog(`Delete ${f.name}?`, h('p', {}, users.length ? `It is used in ${users.join(', ')}. This cannot be undone.` : 'This cannot be undone.'), 'Delete file', async () => {
+    if (!await attempt(() => api('DELETE', '/api/files?path=' + encodeURIComponent(f.path)), 'File deleted')) return false;
+    await refresh();
+  }, true);
+}
+function viewFiles() {
+  const row = f => {
+    const audio = f.kind === 'sequence' && f.media ? findFile(f.media, 'audio') : null;
+    const facts = f.kind === 'sequence' ? `${clip(f.durationMs)}, ${f.channels.toLocaleString()} channels, ${bytes(f.size)}` : bytes(f.size);
+    return h('li', {}, h('div', { class: 'what' }, h('strong', {}, f.name), h('div', { class: 'soft small' }, facts),
+        f.kind === 'sequence' && f.media && !audio && h('div', { class: 'missing small' }, `Needs ${f.media}, which is not uploaded`)),
+      h('div', { class: 'row-actions' },
+        f.kind === 'sequence' && button('Play', () => command('/api/play', { sequence: f.path }), '', { 'aria-label': 'Play ' + f.name }),
+        button('Delete', () => deleteFile(f), 'bad', { 'aria-label': 'Delete ' + f.name })));
+  };
+  const section = (title, kind, none) => {
+    const some = files.filter(f => f.kind === kind);
+    return [h('div', { class: 'bar' }, h('h3', {}, title), h('span', { class: 'soft small' }, some.length ? `${count(some.length, 'file')}, ${bytes(some.reduce((n, f) => n + f.size, 0))}` : '')),
+      some.length ? h('ul', { class: 'sheet' }, some.map(row)) : h('p', { class: 'empty', style: 'margin-bottom:1.5rem' }, none)];
+  };
+  return [h('div', { class: 'bar' }, h('h2', {}, 'Files')),
+    h('div', { class: 'drop' }, button('Upload files', () => $('chooser').click(), 'go'),
+      h('p', {}, 'Choose fseq sequences, their mp3, wav or flac audio, and xlights_networks.xml. You can also drop files anywhere on this page. A file with the same name is replaced.')),
+    uploads.length ? h('ul', { class: 'sheet' }, uploads.map(u => {
+      u.bar = !u.error && !u.done ? h('progress', { max: u.file.size || 1, value: u.sent, 'aria-label': 'Uploading ' + u.file.name }) : null;
+      return h('li', {}, h('div', { class: 'what' }, h('strong', {}, u.file.name), u.bar || h('div', { class: 'small ' + (u.error ? 'missing' : 'soft') }, u.error || 'Uploaded')),
+        u.error && button('Dismiss', () => { uploads = uploads.filter(x => x !== u); render(); }));
+    })) : null,
+    section('Sequences', 'sequence', 'No sequences yet. Upload the fseq files xLights saves beside each sequence.'),
+    section('Audio', 'audio', 'No audio yet. Animations without music do not need any.')];
+}
+
+/* ---- Settings ---- */
+function viewSettings() {
+  const box = h('div', {}, h('p', { class: 'soft' }, 'Loading settings'));
+  attempt(async () => {
+    const s = await api('GET', '/api/settings');
+    const save = (change, done) => attempt(() => api('PUT', '/api/settings', change), done);
+    const device = h('select', { onchange: () => save({ audioDevice: device.value }, status?.playing ? 'Saved. Used from the next song.' : 'Audio output saved') },
+      h('option', { value: '' }, 'System default'), s.audioDevices.map(d => h('option', { value: d }, d)));
+    if (s.audioDevice && !s.audioDevices.includes(s.audioDevice)) device.append(h('option', { value: s.audioDevice }, s.audioDevice + ' (not connected)'));
+    device.value = s.audioDevice;
+    box.replaceChildren(h('div', { class: 'sheet' },
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Audio output'), h('p', { class: 'soft small' }, 'Where the music plays: headphone jack, HDMI or a USB sound card.')), h('label', {}, h('span', { hidden: true }, 'Audio output'), device)),
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'FPP MultiSync'), h('p', { class: 'soft small' }, s.multisyncForced ? 'Turned on by the command line.' : 'Keeps FPP players in remote mode in step with this one. Used from the next song.')),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.multisync, disabled: s.multisyncForced, onchange: e => save({ multisync: e.target.checked }, 'MultiSync saved') }), 'Send sync')),
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Controllers'), h('p', { class: 'soft small' }, status ? `${count(status.outputs, 'output')}, ${status.channels.toLocaleString()} channels, from xlights_networks.xml` : '')), button('Upload new setup', () => $('chooser').click())),
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Show folder'), h('p', { class: 'soft small' }, `${s.showFolder}, ${bytes(s.freeBytes)} free`))),
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Version'), h('p', { class: 'soft small' }, status?.version || '')))));
+  });
+  return [h('div', { class: 'bar' }, h('h2', {}, 'Settings')), box];
+}
+
+/* ---- Start ---- */
+const views = { playlists: viewPlaylists, schedule: viewSchedule, files: viewFiles, settings: viewSettings };
+const view = () => views[location.hash.slice(1)] ? location.hash.slice(1) : 'playlists';
+function render() {
+  document.querySelectorAll('nav a').forEach(a => a.hash === '#' + view() ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  const keepRepeat = $('repeat')?.checked;
+  $('view').replaceChildren(...views[view()]().flat().filter(Boolean));
+  if ($('repeat')) $('repeat').checked = !!keepRepeat;
+  markPlaying();
+}
+addEventListener('hashchange', () => { scrollTo(0, 0); render(); if (!uploading) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+buildString();
+refresh(); poll();
+setInterval(() => { if (!document.hidden) poll(); }, 1000);
+</script>
+</body>
+</html>

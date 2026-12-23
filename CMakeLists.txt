@@ -23,6 +23,26 @@ file( GLOB_RECURSE BASE_SRC src/*cpp src/*h)
 
 add_executable(${PROJECT_NAME} ${BASE_SRC} )
 
+# The web interface is compiled into the binary, so there is only ever one file
+# to copy around and it works on a show network with no internet access.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/web/index.html WEB_INDEX_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," WEB_INDEX_BYTES "${WEB_INDEX_HEX}")
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/WebIndex.h CONTENT
+"#pragma once
+// Generated from web/index.html by CMake.
+inline constexpr unsigned char kWebIndex[] = { @WEB_INDEX_BYTES@ };
+" @ONLY)
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+
+# Makes narrow strings UTF-8 on Windows as they are everywhere else, so file
+# names with accents survive the trip through JSON and the browser.
+if(MSVC)
+  target_sources(${PROJECT_NAME} PRIVATE packaging/windows/utf8.manifest)
+elseif(MINGW)
+  target_sources(${PROJECT_NAME} PRIVATE packaging/windows/utf8.rc)
+endif()
+
 # add dependencies
 include(cmake/CPM.cmake)
 
@@ -36,6 +56,11 @@ CPMAddPackage("gh:chriskohlhoff/asio#asio-1-28-0@1.28.0")
 CPMAddPackage("gh:leethomason/tinyxml2#e05956094c27117f989d22f25b75633123d72a83")
 # Pin a tag: tracking master silently changed the socket API mid-project.
 CPMAddPackage("gh:andreacasalino/Minimal-Socket#v.3.1")
+
+# Header only. Its own CMakeLists goes looking for OpenSSL and friends, none of
+# which are wanted here.
+CPMAddPackage(NAME httplib GITHUB_REPOSITORY yhirose/cpp-httplib GIT_TAG v0.72.0 DOWNLOAD_ONLY YES)
+target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE ${httplib_SOURCE_DIR})
 
 if(MINIPLAYER_ENABLE_TUI)
   CPMAddPackage("gh:ArthurSonzogni/FTXUI@7.0.1")
@@ -111,6 +136,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE spdlog nlohmann_json::nlohmann_jso
 # needed to build, but it does need libdl and libm.
 if(UNIX AND NOT APPLE)
   target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS} m)
+endif()
+
+if(WIN32)
+  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 crypt32)
 endif()
 
 target_link_libraries(${PROJECT_NAME} PUBLIC ZLIB::zlibstatic)

@@ -44,7 +44,8 @@ public:
 
     void LoadConfigs(std::string const& configPath);
 
-    void LoadSequence(std::string const& sequencePath, std::string const& mediaPath = std::string());
+    // Returns false, with the reason in GetLastError(), if it did not start.
+    bool LoadSequence(std::string const& sequencePath, std::string const& mediaPath = std::string());
 
     // Stops playback and blocks until the playback thread has finished.
     void StopSequence();
@@ -52,7 +53,15 @@ public:
     void LoadOutputs(std::string const& configPath);
     void SendSync(uint32_t frameIdx);
 
-    void SetMultisync(bool enabled);
+    // Takes effect from the next sequence.
+    void SetMultisync(bool enabled) { m_multisync = enabled; }
+
+    // Re-reads xlights_networks.xml, now if idle or before the next sequence.
+    void ReloadOutputs();
+
+    [[nodiscard]] AudioPlayer& Audio() { return *m_audio; }
+    [[nodiscard]] std::string const& GetLastError() const { return m_lastError; }
+    void SetLastError(std::string error) { m_lastError = std::move(error); }
 
     [[nodiscard]] bool IsPlaying() const { return m_playing; }
 
@@ -75,7 +84,7 @@ public:
     [[nodiscard]] size_t GetOutputCount() const { return m_outputManager ? m_outputManager->GetOutputCount() : 0; }
 
 private:
-    void PlaySequence();
+    bool PlaySequence();
     bool LoadSeqFile(std::string const& sequencePath);
 
     // Runs on m_playbackThread until the sequence ends or m_playing clears.
@@ -95,6 +104,9 @@ private:
     std::string m_mediaFile;
     std::string m_mediaName;
     std::unique_ptr<FSEQFile> m_seqFile{nullptr};
+    std::string m_lastError;
+    bool m_multisync{ false };
+    bool m_reloadOutputs{ false };
     uint32_t m_seqMSDuration{0};
     uint32_t m_numberofFrame{0};
 

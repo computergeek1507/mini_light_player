@@ -58,6 +58,40 @@ struct Schedule
 		return Days.empty() ||
 			std::find(Days.cbegin(), Days.cend(), shortDayName) != Days.cend();
 	}
+
+	[[nodiscard]] static std::string DayName(std::chrono::year_month_day date)
+	{
+		static constexpr char const* names[]{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+		return names[std::chrono::weekday{ std::chrono::sys_days{ date } }.c_encoding()];
+	}
+
+	// True when a window opens on this calendar day.
+	[[nodiscard]] bool OpensOn(std::chrono::year_month_day date) const
+	{
+		return CoversDate(date) && CoversDay(DayName(date));
+	}
+
+	// The date and day list describe when a window opens. For a window running
+	// past midnight, the hours after midnight therefore belong to the day
+	// before: a Friday 17:00-01:00 show includes 00:30 on Saturday, and does
+	// not include 00:30 on Friday.
+	[[nodiscard]] bool IsActiveAt(std::chrono::year_month_day today, std::chrono::milliseconds timeOfDay) const
+	{
+		if (!Enabled)
+		{
+			return false;
+		}
+		if (StartTime <= EndTime)
+		{
+			return CoversTime(timeOfDay) && OpensOn(today);
+		}
+		if (timeOfDay >= StartTime && OpensOn(today))
+		{
+			return true;
+		}
+		std::chrono::year_month_day const yesterday{ std::chrono::sys_days{ today } - std::chrono::days{ 1 } };
+		return timeOfDay <= EndTime && OpensOn(yesterday);
+	}
 };
 
 namespace ScheduleJson
@@ -101,7 +135,7 @@ namespace ScheduleJson
 
 	inline std::string FormatTime(std::chrono::milliseconds time)
 	{
-		auto const total = time.count();
+		auto const total = static_cast<long long>(time.count());
 		char buf[24]{};
 		snprintf(buf, sizeof(buf), "%02lld:%02lld:%02lld.%03lld",
 			total / 3600000, (total / 60000) % 60, (total / 1000) % 60, total % 1000);

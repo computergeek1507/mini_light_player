@@ -58,6 +58,9 @@ jobs:
           ./build/Release/mini_light_player.exe --help
           if ($LASTEXITCODE -ne 0) { throw "player did not start cleanly" }
 
+      - name: End to end test
+        run: python tests/web_test.py build/Release/mini_light_player.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: mini_light_player-windows-x64${{ matrix.tui == 'ON' && '-tui' || '' }}
@@ -116,6 +119,9 @@ jobs:
       - name: Smoke test
         run: ./build/mini_light_player --help
 
+      - name: End to end test
+        run: python3 tests/web_test.py build/mini_light_player
+
       - name: Build AppImage
         run: |
           set -euo pipefail
@@ -153,9 +159,57 @@ jobs:
           path: mini_light_player-x86_64.AppImage
           if-no-files-found: error
 
+  # Built inside Debian 12, which is what Raspberry Pi OS Bookworm is made from,
+  # so the binary runs there and on anything newer.
+  raspberry-pi:
+    name: linux arm64 (raspberry pi)
+    runs-on: ubuntu-24.04-arm
+    container: debian:bookworm
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake git ca-certificates python3
+
+      - uses: actions/checkout@v4
+
+      - name: Cache CPM sources
+        uses: actions/cache@v4
+        with:
+          # The env context spells the workspace differently inside a container.
+          path: .cpm-cache
+          key: cpm-arm64-${{ hashFiles('CMakeLists.txt') }}
+          restore-keys: cpm-arm64-
+
+      - name: Build
+        shell: bash
+        run: |
+          export CPM_SOURCE_CACHE="$PWD/.cpm-cache"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target mini_light_player -j"$(nproc)"
+
+      - name: End to end test
+        run: python3 tests/web_test.py build/mini_light_player
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/mini_light_player
+          cp build/mini_light_player packaging/linux/install.sh LICENSE README.md dist/mini_light_player/
+          strip dist/mini_light_player/mini_light_player
+          chmod +x dist/mini_light_player/install.sh
+          tar czf mini_light_player-linux-arm64.tar.gz -C dist mini_light_player
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mini_light_player-linux-arm64
+          path: mini_light_player-linux-arm64.tar.gz
+          if-no-files-found: error
+
   release:
     name: publish release
-    needs: [windows, linux]
+    needs: [windows, linux, raspberry-pi]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
@@ -180,6 +234,7 @@ jobs:
              dist/mini_light_player-linux-x86_64.AppImage
           cp artifacts/mini_light_player-linux-x86_64-tui/mini_light_player-x86_64.AppImage \
              dist/mini_light_player-linux-x86_64-tui.AppImage
+          cp artifacts/mini_light_player-linux-arm64/mini_light_player-linux-arm64.tar.gz dist/
 
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
