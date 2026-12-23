@@ -257,4 +257,4 @@ An end time earlier than the start time is treated as running past midnight.
 
 GPL-3.0 — see [LICENSE](LICENSE).
 
-It has to be the GPL, version 3, as long as it uses [Minimal-Socket](https://github.com/andreacasalino/Minimal-Socket) (GPL 3) and [FAAD2](https://github.com/knik0/faad2) (GPL 2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com. The other libraries have permissive licences.
+It has to be the GPL, version 3, as long as it uses [Minimal-Socket](https://github.com/andreacasalino/Minimal-Socket) (GPL 3) and [FAAD2](https://github.com/knik0/faad2) (GPL 2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com. The fseq reader comes from FPP (LGPL 2.1 or later). The other libraries have permissive licences.
