@@ -26,7 +26,7 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 
 On a Raspberry Pi use Raspberry Pi OS **Lite**, Bookworm or newer. The desktop version also works, but its sound server tends to hold on to the sound card.
 
-On a 64-bit Pi, download `mini_light_player-linux-arm64.tar.gz` from [releases](../../releases), then as below. On a PC with Ubuntu, Kubuntu or Debian, use `mini_light_player-linux-amd64.tar.gz` instead.
+On a 64-bit Pi, download `mini_light_player-linux-arm64.tar.gz` from the [latest build](../../releases/tag/latest), then as below. On a PC with Ubuntu, Kubuntu or Debian, use `mini_light_player-linux-amd64.tar.gz` instead.
 
 ```
 tar xzf mini_light_player-linux-arm64.tar.gz
@@ -202,7 +202,7 @@ This fetches [FTXUI](https://github.com/ArthurSonzogni/FTXUI) (MIT licensed, no 
 
 ## Prebuilt binaries
 
-Every push to `main` builds a Windows `.exe`, a Linux x86_64 AppImage, and Linux archives with an installer for the Raspberry Pi (arm64) and PCs (amd64) — see the [Actions tab](../../actions) for the latest build's artifacts. Pushing a `v*` tag additionally publishes them to a [GitHub release](../../releases):
+Every push to `main` builds a Windows `.exe`, a Linux x86_64 AppImage, and Linux archives with an installer for the Raspberry Pi (arm64) and PCs (amd64) — and once all tests pass, publishes them as the [latest prerelease](../../releases/tag/latest), replacing the one before. Pushing a `v*` tag makes a permanent [release](../../releases):
 
 ```
 git tag v0.1.0
