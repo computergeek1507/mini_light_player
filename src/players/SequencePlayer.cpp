@@ -39,7 +39,7 @@ SequencePlayer::~SequencePlayer()
 void SequencePlayer::LoadConfigs(std::string const& configPath)
 {
 	m_showFolder = configPath;
-	LoadOutputs(configPath + "/" + "xlights_networks.xml");
+	LoadOutputs();
 }
 
 void SequencePlayer::ReloadOutputs()
@@ -48,7 +48,7 @@ void SequencePlayer::ReloadOutputs()
 	if (!m_playing)
 	{
 		StopSequence();
-		LoadOutputs(m_showFolder + "/" + "xlights_networks.xml");
+		LoadOutputs();
 		m_reloadOutputs = false;
 	}
 }
@@ -60,7 +60,7 @@ bool SequencePlayer::LoadSequence(std::string const& sequencePath, std::string c
 
 	if (m_reloadOutputs)
 	{
-		LoadOutputs(m_showFolder + "/" + "xlights_networks.xml");
+		LoadOutputs();
 		m_reloadOutputs = false;
 	}
 
@@ -128,8 +128,8 @@ bool SequencePlayer::PlaySequence()
 	{
 		m_logger->error("No outputs could be opened, not playing {}", m_seqFileName);
 		m_lastError = m_outputManager->GetOutputCount() == 0
-			? "There are no controllers to send to. Upload xlights_networks.xml from your show folder."
-			: "None of the controllers in xlights_networks.xml could be opened.";
+			? "There are no controllers to send to. Send them with FPP Connect in xLights, or upload xlights_networks.xml."
+			: "None of the controllers could be opened.";
 		return false;
 	}
 	m_syncManager->SetEnabled(m_multisync);
@@ -297,10 +297,24 @@ void SequencePlayer::StopSequence()
 	}
 }
 
-void SequencePlayer::LoadOutputs(std::string const& configPath)
+void SequencePlayer::LoadOutputs()
 {
 	m_outputManager = std::make_unique<OutputManager>();
-	m_outputManager->LoadOutputs(configPath);
+	m_outputManager->SetSerialPorts(m_serialPorts);
+	m_outputManager->LoadOutputs(m_showFolder + "/xlights_networks.xml");
+
+	std::string const universes = m_showFolder + "/co-universes.json";
+	std::error_code ec;
+	m_fppOutputs = std::filesystem::exists(universes, ec) && m_outputManager->LoadFppUniverses(universes);
+}
+
+void SequencePlayer::SetSerialPorts(std::map<std::string, std::string> ports)
+{
+	if (ports != m_serialPorts)
+	{
+		m_serialPorts = std::move(ports);
+		ReloadOutputs();
+	}
 }
 
 void SequencePlayer::SendSync(uint32_t frameIdx)

@@ -6,6 +6,7 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 
 ## Features
 
+- **FPP Connect** — xLights can send sequences, audio, controllers and playlists straight to it.
 - **Web interface** (`--web`) for uploading sequences and audio, building playlists, scheduling them, and starting or stopping the show from a phone. It is compiled into the binary and needs no internet access.
 - Reads xLights `xlights_networks.xml` and drives **E1.31 (sACN)**, **Art-Net** and **DDP** outputs, splitting a single network row across multiple universes when it needs more than 512 channels.
 - Plays **musical sequences** (`.fseq` + audio) with the light data locked to the audio playback position, and **animation sequences** (`.fseq` alone) on a steady wall-clock timer.
@@ -39,6 +40,35 @@ mini_light_player.exe C:\path\to\show --web
 ```
 
 Then open <http://localhost:8080>. Allow it through the firewall when Windows asks, to reach it from a phone. To start it with Windows, put a shortcut to that command in the folder that `shell:startup` opens. File names with accents need Windows 10 version 1903 or newer.
+
+## FPP Connect
+
+xLights sees the player as an FPP, so *Tools > FPP Connect* can fill it directly:
+
+- Tick the player, choose the sequences and set **UDP Out** to *All*. That sends the E1.31, Art-Net and DDP controllers.
+- FSEQ types *V2 zstd*, both *V2 Sparse* types and *V1* work. Sequences and audio that have not changed are skipped.
+- **Playlist** adds the sequences to a playlist here.
+- *Models* and *Controller* uploads are for FPP hardware and overlays, which this player does not have. Leave them off.
+
+If the player does not show up, use *Add FPP* with its address. FPP Connect assumes port 80, and only newer versions of xLights find a player on another port, so prefer port 80. The player reports itself as FPP 9.5 in player mode.
+
+What FPP Connect sends is kept in `co-universes.json`, FPP's own format, and replaces the network controllers of `xlights_networks.xml`. The same file from an existing FPP can be uploaded on the Files page. Uploading `xlights_networks.xml` there goes back to that one.
+
+## Serial DMX and Renard
+
+Serial outputs always come from `xlights_networks.xml`, also next to controllers sent by FPP Connect:
+
+- **DMX** — Enttec USB Pro and compatibles
+- **OpenDMX** — bare USB to RS485 adapters, up to 512 channels
+- **Renard** — at the baud rate set in xLights
+
+The port names in that file are those of the computer xLights runs on. Under Settings, choose which adapter `COM7` stands for on this machine. A port too slow for the frame rate skips frames and stays in time with the music.
+
+## OLED status screen
+
+On Linux and Raspberry Pi, a small I2C screen can show the address, what is playing and what is next. SSD1306 (128x64 and 128x32) and SH1106 (128x64) are supported.
+
+Wire it to 3.3V, ground, SDA (pin 3) and SCL (pin 5) of the Pi, run the installer once with `--i2c`, and choose the type under Settings. If the picture is shifted by two columns, it is the other of the two chips.
 
 ## Web interface
 
@@ -159,7 +189,7 @@ An end time earlier than the start time is treated as running past midnight.
 
 ## Known limitations
 
-- Serial output covers Enttec-style DMX and Renard; other serial types are skipped.
+- Serial output covers DMX, OpenDMX and Renard; other serial types are skipped. So are KiNet and Twinkly.
 - Audio is mp3, wav or flac. There is no video.
 - Art-Net broadcast/multicast discovery isn't supported; unicast Art-Net works normally.
 - FPP multisync only sends to the standard multicast group; there's no unicast target list.

@@ -42,6 +42,7 @@ struct DMXOutput : SerialOutput
 
 private:
 	std::vector<uint8_t> m_data;
+	uint32_t m_channels{ 0 };
 };
 
 #endif

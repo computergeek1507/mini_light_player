@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <chrono>
 #include <string>
@@ -50,13 +51,19 @@ public:
     // Stops playback and blocks until the playback thread has finished.
     void StopSequence();
 
-    void LoadOutputs(std::string const& configPath);
+    void LoadOutputs();
+    void SetSerialPorts(std::map<std::string, std::string> ports);
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> GetSerialOutputs() const { return m_outputManager->GetSerialOutputs(); }
+    [[nodiscard]] std::string GetChannelRanges() const { return m_outputManager->GetChannelRanges(); }
+    // The network outputs are the ones FPP Connect sent.
+    [[nodiscard]] bool HasFppOutputs() const { return m_fppOutputs; }
+
     void SendSync(uint32_t frameIdx);
 
     // Takes effect from the next sequence.
     void SetMultisync(bool enabled) { m_multisync = enabled; }
 
-    // Re-reads xlights_networks.xml, now if idle or before the next sequence.
+    // Re-reads the controller setup, now if idle or before the next sequence.
     void ReloadOutputs();
 
     [[nodiscard]] AudioPlayer& Audio() { return *m_audio; }
@@ -107,6 +114,8 @@ private:
     std::string m_lastError;
     bool m_multisync{ false };
     bool m_reloadOutputs{ false };
+    bool m_fppOutputs{ false };
+    std::map<std::string, std::string> m_serialPorts;
     uint32_t m_seqMSDuration{0};
     uint32_t m_numberofFrame{0};
 

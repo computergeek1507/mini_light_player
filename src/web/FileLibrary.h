@@ -1,6 +1,8 @@
 #ifndef FILELIBRARY_H
 #define FILELIBRARY_H
 
+#include <nlohmann/json.hpp>
+
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -14,6 +16,7 @@ enum class FileKind
     Sequence,
     Audio,
     Networks,
+    Universes,
     Unsupported
 };
 
@@ -35,6 +38,10 @@ struct ShowFile
 class FileLibrary
 {
 public:
+    // FPP's name for its network outputs. When present, they are used in
+    // place of the ones in xlights_networks.xml.
+    static constexpr char const* kUniversesFile = "co-universes.json";
+
     explicit FileLibrary(std::filesystem::path root);
 
     [[nodiscard]] std::vector<ShowFile> List();
@@ -50,6 +57,12 @@ public:
 
     // A fresh path to receive an upload, on the same disk as its destination.
     [[nodiscard]] std::filesystem::path NewUploadPath();
+
+    // Where an upload that arrives in pieces is put together.
+    [[nodiscard]] std::filesystem::path PartialUploadPath(std::string const& name);
+
+    // Returns an error, empty if the document lists network outputs.
+    [[nodiscard]] static std::string CheckUniverses(nlohmann::json const& doc);
 
     // Checks a finished upload and moves it into place, over an existing file
     // of the same name if there is one. Returns an error, empty on success.

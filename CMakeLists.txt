@@ -140,6 +140,8 @@ endif()
 
 if(WIN32)
   target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 crypt32)
+  # Empty, to match the plain #define in the sources that have their own.
+  target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX=)
 endif()
 
 target_link_libraries(${PROJECT_NAME} PUBLIC ZLIB::zlibstatic)

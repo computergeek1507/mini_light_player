@@ -3,11 +3,12 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // Opens a serial port for write-only output: 8 data bits, no parity, and
 // either 1 or 2 stop bits at a fixed baud rate.
 //
-// No break-signal support is needed here. DMXOutput uses the Enttec USB Pro
+// Only OpenDMXOutput needs SendBreak(). DMXOutput uses the Enttec USB Pro
 // framed protocol (a header/length/footer wrapper the dongle's own firmware
 // unwraps into real DMX512), and RenardOutput is a plain async byte stream -
 // neither requires the host to generate a manual DMX break. Confirmed against
@@ -28,7 +29,18 @@ public:
 
 	[[nodiscard]] bool IsOpen() const;
 
+	// Blocks until the port has taken all of it.
 	bool Send(uint8_t const* data, std::size_t len);
+
+	// Blocks until everything sent is out on the wire.
+	void Drain();
+
+	// The gap that starts a DMX packet: a break and the mark after it.
+	void SendBreak();
+
+	// Ports this machine has, preferring names that stay with an adapter when
+	// it is plugged in somewhere else.
+	[[nodiscard]] static std::vector<std::string> ListPorts();
 
 private:
 #ifdef _WIN32

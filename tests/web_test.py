@@ -52,6 +52,16 @@ def call(method, path, body=None, header=True, expect=200):
     return json.loads(data) if data[:1] in (b"{", b"[") else data
 
 
+def send(method, path, body, headers, expect=200):
+    """A request with exactly these headers, as xLights sends it."""
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=20)
+    conn.request(method, path, body, headers)
+    res = conn.getresponse()
+    data = res.read()
+    conn.close()
+    assert res.status == expect, f"{method} {path}: {res.status} {data[:300]!r}, expected {expect}"
+
+
 def upload(name, data, expect=200):
     return call("PUT", "/api/files?name=" + urllib.parse.quote(name), data, expect=expect)
 
@@ -97,11 +107,195 @@ def schedule(name, start, end, **more):
             "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], **more}
 
 
-def run(folder):
+def fpp_connect(folder, ddp):
+    """What xLights sends, in the order it does, see FPP.cpp in xLights."""
+
+    # Found by a broadcast ping, answered to the MultiSync port.
+    if not WINDOWS:
+        ears = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        ears.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        ears.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        ears.bind(("", 32320))
+        ears.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP,
+                        socket.inet_aton("239.70.80.80") + socket.inet_aton("0.0.0.0"))
+        ears.settimeout(0.5)
+        ping = bytearray(207)
+        ping[0:5] = b"FPPD\x04"
+        ping[5], ping[7], ping[8], ping[9] = 200, 2, 1, 0xC0
+        mouth = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        answer = None
+        for _ in range(10):
+            mouth.sendto(ping, ("239.70.80.80", 32320))
+            try:
+                while answer is None:
+                    data = ears.recv(1500)
+                    answer = data if data[8] == 0 else None
+                break
+            except socket.timeout:
+                pass
+        assert answer, "no answer to the discovery ping"
+        assert answer[:5] == b"FPPD\x04" and answer[9] == 1 and answer[11] == 9 and answer[14] == 2, answer[:20]
+        assert answer[15:19] != b"\0\0\0\0" and answer[19:].split(b"\0")[0].decode() == socket.gethostname()
+        assert struct.unpack(">H", answer[366:368])[0] == PORT and len(answer) == 368
+        ears.close()
+
+    assert b"Falcon Player" in call("GET", "/config.php", header=False)
+    info = call("GET", "/api/system/info")
+    assert info["Mode"] == "player" and info["majorVersion"] == 9 and len(info["uuid"]) == 36, info
+    system = call("GET", "/api/fppd/multiSyncSystems")["systems"][0]
+    assert system["address"] == "127.0.0.1" and system["typeId"] == 1 and system["port"] == PORT, system
+    for name in ("co-pixelStrings", "channelOutputsJSON", "co-other"):
+        assert call("GET", "/api/channel/output/" + name) == {"channelOutputs": []}
+    assert call("GET", "/api/proxies") == [] and call("GET", "/api/cape") == {}
+
+    # The controllers. The second DDP one starts at 101 and counts from zero.
+    entry = {"active": 1, "description": "A", "id": 1, "startChannel": 1, "channelCount": 100,
+             "address": "127.0.0.1", "type": 4, "priority": 0}
+    outputs = {"channelOutputs": [{"type": "universes", "enabled": 1, "startChannel": 1, "channelCount": -1, "universes": [
+        entry,
+        {**entry, "startChannel": 101, "type": 5},
+        {**entry, "id": 7, "startChannel": 1001, "channelCount": 170, "universeCount": 3, "type": 1},
+        {**entry, "startChannel": 5001, "active": 0},
+        {**entry, "startChannel": 6001, "type": 8},
+        {**entry, "startChannel": 8388600, "type": 4},
+    ]}]}
+    json_header = {"Content-Type": "application/json", "User-Agent": "xLights"}
+    send("POST", "/api/channel/output/universeOutputs", json.dumps(outputs).encode(), json_header)
+    assert call("GET", "/api/channel/output/universeOutputs") == outputs
+    info = call("GET", "/api/system/info")
+    assert info["channelRanges"] == "0-199,1000-1509", info
+    assert call("GET", "/api/settings")["fppOutputs"]
+    send("GET", "/api/system/fppd/restart?quick=1", None, {})
+    send("PUT", "/api/settings/restartFlag", b"0", {"Content-Type": "text/plain"})
+
+    # Files go up in pieces. Shrunk from the 16 MB xLights uses.
+    def patch(folder, name, data, piece, repeat=False):
+        for offset in range(0, len(data), piece):
+            for _ in range(2 if repeat and offset + piece < len(data) else 1):
+                send("PATCH", "/api/file/" + folder, data[offset:offset + piece], {
+                    "Content-Type": "application/offset+octet-stream", "X-Requested-With": "FPPConnect",
+                    "Upload-Offset": str(offset), "Upload-Length": str(len(data)), "Upload-Name": name})
+
+    # Sparse, as recommended there: only the channels of the ranges above.
+    frames, ranges = 80, [(0, 200), (1000, 510)]
+    head = 32 + 6 * len(ranges)
+    sparse = b"PSEQ" + struct.pack("<HBBHIIBBBBBBQ", head, 2, 2, head, 710, frames, 25, 0, 0, 0, len(ranges), 0, 4242424242424242)
+    sparse += b"".join(struct.pack("<I", start)[:3] + struct.pack("<I", length)[:3] for start, length in ranges)
+    sparse += (b"\x11" * 100 + b"\x22" * 100 + b"\x33" * 510) * frames
+    call("GET", "/api/sequence/Sparse%20One.fseq/meta", expect=404)
+    call("GET", "/api/media/Song.wav/meta", expect=404)
+    song = tone(os.path.join(tempfile.gettempdir(), "mini_player_tone.wav"), 2)
+    patch("sequences", "Sparse One.fseq", sparse, 10000, repeat=True)
+    patch("music", "Song.wav", song, 50000)
+    send("PATCH", "/api/file/sequences", b"x", {"Upload-Offset": "5", "Upload-Length": "9", "Upload-Name": "gap.fseq"}, 409)
+    send("PATCH", "/api/file/videos", b"x", {"Upload-Offset": "0", "Upload-Length": "1", "Upload-Name": "clip.mp4"}, 415)
+    send("PATCH", "/api/file/music", b"x", {"Upload-Offset": "0", "Upload-Length": "1", "Upload-Name": "../../up.mp3"}, 400)
+    assert os.path.getsize(os.path.join(folder, "sequences", "Sparse One.fseq")) == len(sparse)
+
+    # What makes xLights skip an upload the next time.
+    meta = call("GET", "/api/sequence/Sparse%20One.fseq/meta")
+    assert meta["ID"] == "4242424242424242" and meta["NumFrames"] == frames and meta["StepTime"] == 25, meta
+    assert meta["Version"] == "2.2" and meta["CompressionType"] == 0, meta
+    assert meta["Ranges"] == [{"Start": s, "Length": n} for s, n in ranges], meta
+    assert call("GET", "/api/media/Song.wav/meta")["format"]["size"] == str(len(song))
+
+    # It reads a playlist, adds what is missing, and sends the whole back.
+    call("GET", "/api/playlist/Xmas%20%26%20Co", expect=404)
+    playlist = {"name": "Xmas & Co", "random": 0, "playlistInfo": {"total_items": 3}, "mainPlaylist": [
+        {"type": "both", "enabled": 1, "playOnce": 0, "sequenceName": "Sparse One.fseq", "mediaName": "Song.wav", "videoOut": "--Default--", "duration": 2.0},
+        {"type": "sequence", "enabled": 1, "playOnce": 0, "sequenceName": "Sparse One.fseq", "duration": 2.0},
+        {"type": "pause", "enabled": 1, "duration": 5}]}
+    send("POST", "/api/playlist/Xmas%20%26%20Co", json.dumps(playlist).encode(), json_header)
+    assert call("GET", "/api/playlists") == ["Xmas & Co"]
+    back = call("GET", "/api/playlist/Xmas%20%26%20Co")["mainPlaylist"]
+    assert [(e["type"], e.get("mediaName")) for e in back] == [("both", "Song.wav"), ("sequence", None)], back
+    assert call("GET", "/api/show")["playlists"][0]["items"] == [
+        {"seq": "sequences/Sparse One.fseq", "media": "music/Song.wav"}, {"seq": "sequences/Sparse One.fseq", "media": ""}]
+
+    # And the result plays, each controller getting its own channels.
+    packets = set()
+    call("POST", "/api/play", {"playlist": "Xmas & Co", "index": 1})
+    end = time.time() + 1
+    while time.time() < end:
+        try:
+            packet = ddp.sock.recv(2000)
+            packets.add((struct.unpack(">I", packet[4:8])[0], len(packet) - 10, packet[10], packet[-1]))
+        except BlockingIOError:
+            time.sleep(0.01)
+    assert packets == {(0, 100, 0x11, 0x11), (0, 100, 0x22, 0x22)}, packets
+    call("POST", "/api/stop", {})
+
+    # The last setup to arrive wins.
+    upload("xlights_networks.xml", NETWORKS)
+    s = call("GET", "/api/settings")
+    assert not s["fppOutputs"] and call("GET", "/api/system/info")["channelRanges"] == f"0-{CHANNELS - 1}"
+
+
+
+def serial_ports(ddp):
+    """DMX, Open DMX and Renard on virtual ports."""
+    import pty, tty
+    ports = {}
+    for name in ("COM3", "COM4", "COM5"):
+        master, slave = pty.openpty()
+        tty.setraw(slave)
+        os.set_blocking(master, False)
+        ports[name] = (master, os.ttyname(slave), slave)
+
+    networks = """<Networks><Controller Name="S" ActiveState="Active">
+        <network NetworkType="DDP" ComPort="127.0.0.1" MaxChannels="300"/>
+        <network NetworkType="DMX" ComPort="COM3" BaudRate="250000" MaxChannels="20"/>
+        <network NetworkType="OpenDMX" ComPort="COM4" BaudRate="250000" MaxChannels="30"/>
+        <network NetworkType="Renard" ComPort="COM5" BaudRate="57600" MaxChannels="40"/>
+        </Controller></Networks>"""
+    upload("xlights_networks.xml", networks.encode())
+    call("PUT", "/api/settings", {"serialPorts": {name: port[1] for name, port in ports.items()}})
+    listed = call("GET", "/api/settings")["serialOutputs"]
+    assert [(o["port"], o["type"]) for o in listed] == [("COM3", "DMX"), ("COM4", "OpenDMX"), ("COM5", "Renard")], listed
+    assert listed[0]["device"] == ports["COM3"][1]
+
+    global CHANNELS
+    keep, CHANNELS = CHANNELS, 390
+    body = fseq(1, value=0x7E)
+    CHANNELS = keep
+    upload("Serial.fseq", body)
+    call("POST", "/api/play", {"sequence": "sequences/Serial.fseq"})
+    got = {name: b"" for name in ports}
+    end = time.time() + 1.6
+    while time.time() < end:
+        for name, port in ports.items():
+            try:
+                got[name] += os.read(port[0], 65536)
+            except BlockingIOError:
+                pass
+        time.sleep(0.005)
+
+    pro = lambda value: b"\x7e\x06\x01\x02\0" + bytes([value]) * 20 + bytes(492) + b"\xe7"
+    assert got["COM3"].startswith(pro(0x7E)) and got["COM3"].endswith(pro(0)), got["COM3"][:40]
+    assert len(got["COM3"]) % 518 == 0 and len(got["COM3"]) > 20 * 518
+    lit = b"\0" + b"\x7e" * 30
+    assert got["COM4"].startswith(lit * 5) and got["COM4"].endswith(bytes(31)), got["COM4"][:40]
+    # 0x7E starts a Renard packet, so it cannot be a brightness.
+    assert got["COM5"].startswith((b"\x7e\x80" + b"\x7c" * 40) * 5), got["COM5"][:50]
+    assert got["COM5"].endswith(b"\x7e\x80" + bytes(40))
+
+    for master, _, slave in ports.values():
+        os.close(master)
+        os.close(slave)
+
+
+def xlights_and_serial(folder):
+    ddp = Ddp()
+    fpp_connect(folder, ddp)
+    if not WINDOWS:
+        serial_ports(ddp)
+    ddp.sock.close()
+
+
+def web_interface(folder):
     ddp = Ddp()
 
     assert b"<title>Mini Light Player" in call("GET", "/")
-    assert status()["outputs"] == 0
 
     # Commands from other web pages, and paths out of the show folder.
     call("POST", "/api/stop", {}, header=False, expect=403)
@@ -249,6 +443,12 @@ def run(folder):
 
 
 def main():
+    for scenario in (web_interface, xlights_and_serial):
+        run(scenario)
+        print(scenario.__name__, "ok")
+
+
+def run(scenario):
     command = shlex.split(sys.argv[1]) if len(sys.argv) == 2 else sys.argv[1:]
     if os.path.exists(command[-1]):
         command[-1] = os.path.abspath(command[-1])
@@ -265,13 +465,12 @@ def main():
                 except OSError:
                     assert player.poll() is None, "the player exited"
                     time.sleep(0.1)
-            run(folder)
+            scenario(folder)
             if not WINDOWS:
                 began = time.time()
                 player.send_signal(signal.SIGTERM)
                 assert player.wait(10) == 0, "unclean exit"
                 assert time.time() - began < 5, "slow to stop"
-            print("ok")
         except BaseException:
             log.seek(0)
             print("".join(log.readlines()[-60:]))

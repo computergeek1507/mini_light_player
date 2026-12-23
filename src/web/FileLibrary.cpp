@@ -4,8 +4,11 @@
 
 #include "tinyxml2.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cctype>
+#include <fstream>
 #include <memory>
 
 namespace fs = std::filesystem;
@@ -56,6 +59,10 @@ FileKind FileLibrary::KindOf(std::string const& name)
 	if (lower == kNetworksFile)
 	{
 		return FileKind::Networks;
+	}
+	if (lower == kUniversesFile)
+	{
+		return FileKind::Universes;
 	}
 	auto const dot = lower.find_last_of('.');
 	std::string const extension = dot == std::string::npos ? std::string() : lower.substr(dot);
@@ -173,6 +180,22 @@ fs::path FileLibrary::NewUploadPath()
 	return m_root / kUploadFolder / (std::to_string(++m_uploadCounter) + ".part");
 }
 
+fs::path FileLibrary::PartialUploadPath(std::string const& name)
+{
+	std::error_code ec;
+	fs::create_directories(m_root / kUploadFolder, ec);
+	return m_root / kUploadFolder / (name + ".part");
+}
+
+std::string FileLibrary::CheckUniverses(nlohmann::json const& doc)
+{
+	if (doc.is_object() && doc.contains("channelOutputs") && doc.at("channelOutputs").is_array())
+	{
+		return {};
+	}
+	return "That file has no controllers in it.";
+}
+
 std::string FileLibrary::Accept(fs::path const& upload, std::string const& name)
 {
 	fs::path destination;
@@ -186,6 +209,17 @@ std::string FileLibrary::Accept(fs::path const& upload, std::string const& name)
 		}
 		destination = m_root / kNetworksFile;
 		break;
+
+	case FileKind::Universes:
+	{
+		std::ifstream input(upload);
+		if (auto const error = CheckUniverses(nlohmann::json::parse(input, nullptr, false)); !error.empty())
+		{
+			return error;
+		}
+		destination = m_root / kUniversesFile;
+		break;
+	}
 
 	case FileKind::Sequence:
 	{
@@ -223,6 +257,12 @@ std::string FileLibrary::Accept(fs::path const& upload, std::string const& name)
 	if (ec == std::errc::permission_denied)
 	{
 		return name + " cannot be replaced. If it is playing, stop it and upload it again.";
+	}
+	if (!ec && KindOf(name) == FileKind::Networks)
+	{
+		// Otherwise what FPP Connect sent earlier would hide the new file.
+		std::error_code ignored;
+		fs::remove(m_root / kUniversesFile, ignored);
 	}
 	if (ec)
 	{

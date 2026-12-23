@@ -2,7 +2,9 @@
 # Installs mini_light_player as a service that starts at boot, on Raspberry Pi
 # OS or any Linux with systemd. Running it again updates the program.
 #
-#   sudo ./install.sh [--port N] [--show FOLDER] [binary]
+#   sudo ./install.sh [--port N] [--show FOLDER] [--i2c] [binary]
+#
+# --i2c turns on the I2C bus of a Raspberry Pi, for an OLED status screen.
 #   sudo ./install.sh --uninstall
 set -eu
 
@@ -22,6 +24,10 @@ while [ $# -gt 0 ]; do
     case $1 in
         --port) [ $# -gt 1 ] || fail "--port needs a number."; PORT=$2; shift 2 ;;
         --show) [ $# -gt 1 ] || fail "--show needs a folder."; SHOW=$2; shift 2 ;;
+        --i2c)
+            command -v raspi-config >/dev/null || fail "--i2c is for Raspberry Pi OS. Turn on I2C the way this system does it."
+            raspi-config nonint do_i2c 0
+            shift ;;
         --uninstall)
             systemctl disable --now $NAME 2>/dev/null || true
             rm -f "$UNIT" /usr/local/bin/$NAME
@@ -59,7 +65,13 @@ fi
 install -m 755 "$BINARY" /usr/local/bin/$NAME.new
 mv /usr/local/bin/$NAME.new /usr/local/bin/$NAME
 
-# audio is for the sound card, dialout for serial DMX and Renard adapters.
+# audio is for the sound card, dialout for serial DMX and Renard adapters, i2c
+# for the OLED. systemd refuses to start a service with a group that is missing.
+GROUPS_WANTED=
+for group in audio dialout i2c; do
+    if getent group $group >/dev/null; then GROUPS_WANTED="$GROUPS_WANTED $group"; fi
+done
+
 cat > "$UNIT" <<UNIT_END
 [Unit]
 Description=Mini Light Player
@@ -70,7 +82,7 @@ After=network-online.target sound.target time-sync.target
 ExecStart=/usr/local/bin/$NAME "$SHOW" --web=$PORT
 WorkingDirectory=$STATE
 User=$RUN_AS
-SupplementaryGroups=audio dialout
+SupplementaryGroups=$GROUPS_WANTED
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 Restart=always

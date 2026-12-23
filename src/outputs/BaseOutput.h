@@ -7,6 +7,8 @@
 
 struct BaseOutput
 {
+	virtual ~BaseOutput() = default;
+
 	virtual bool Open() = 0;
 	virtual void OutputFrame(uint8_t *data) = 0;
 	virtual void Close() = 0;

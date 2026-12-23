@@ -4,30 +4,46 @@
 #include "BaseOutput.h"
 #include "SerialSender.h"
 
+#include <condition_variable>
 #include <cstdint>
-#include <string>
+#include <mutex>
+#include <thread>
+#include <vector>
 
-// Mirrors IPOutput's role for the UDP outputs: shared open/close/send over
-// the underlying transport, with each protocol responsible for its own
-// frame format. BaseOutput::IP holds the OS port name here (e.g. "COM7" or
-// "/dev/ttyUSB0"), reusing the field xLights itself stores it in via the
-// network row's ComPort attribute.
+// The serial counterpart of IPOutput. Here IP holds the port name, matching
+// the ComPort attribute xLights uses for both.
+//
+// Each port has its own thread. A full Renard chain at 57600 baud takes about
+// 180ms to send, and writing that from the playback thread would hold up every
+// other controller. A frame that arrives while the previous one is still going
+// out replaces any frame still waiting, so a slow port drops frames instead of
+// falling behind the music.
 struct SerialOutput : BaseOutput
 {
-	SerialOutput() = default;
+	~SerialOutput() override { CloseSerial(); }
 
-	bool OpenSerial(uint32_t baudRate, bool twoStopBits)
-	{
-		return m_sender.Open(IP, baudRate, twoStopBits);
-	}
+	// sendBreak: start every frame with a DMX break.
+	bool OpenSerial(uint32_t baudRate, bool twoStopBits, bool sendBreak = false);
 
-	void CloseSerial() { m_sender.Close(); }
+	// Waits for the last frame, which is the one that turns the lights off.
+	void CloseSerial();
 
-	bool Send(uint8_t const* data, std::size_t len) { return m_sender.Send(data, len); }
+	void Submit(std::vector<uint8_t> const& frame);
 
 	[[nodiscard]] bool IsOpen() const { return m_sender.IsOpen(); }
 
+private:
+	void SendLoop();
+
 	SerialSender m_sender;
+	bool m_sendBreak{ false };
+
+	std::thread m_thread;
+	std::mutex m_mutex;
+	std::condition_variable m_wake;
+	std::vector<uint8_t> m_next;
+	bool m_waiting{ false };
+	bool m_stop{ false };
 };
 
 #endif

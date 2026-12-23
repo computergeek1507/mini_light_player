@@ -2,11 +2,15 @@
 #define WEBSERVER_H
 
 #include "FileLibrary.h"
+#include "FppDiscovery.h"
+
+#include "../oled/OledDisplay.h"
 
 #include <nlohmann/json.hpp>
 
 #include "spdlog/spdlog.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,6 +27,14 @@ struct PlayerSettings
     std::string AudioDevice; // empty for the system default
     int Volume{ 100 };
     bool Multisync{ false };
+
+    // Generated once. How xLights recognises this player at a new address.
+    std::string Uuid;
+
+    // Port in the controller setup -> port on this machine.
+    std::map<std::string, std::string> SerialPorts;
+
+    OledSettings Oled;
 };
 
 // The web interface and the JSON API behind it.
@@ -44,6 +56,13 @@ private:
     void AddRoutes();
     void AddFileRoutes();
     void AddPlaybackRoutes();
+    void AddFppRoutes();
+
+    // Throws if the file is not one to accept.
+    void CheckUpload(std::string const& name, uint64_t size) const;
+
+    [[nodiscard]] static std::string HardwareModel();
+    [[nodiscard]] OledContent GetOledContent();
 
     void LoadSettings();
     bool SaveSettings() const;
@@ -51,6 +70,8 @@ private:
 
     // The callers of these hold m_mutex.
     [[nodiscard]] nlohmann::json Status() const;
+    [[nodiscard]] nlohmann::json FppSystemInfo() const;
+    [[nodiscard]] nlohmann::json SerialStatus() const;
     [[nodiscard]] std::string SaveShow();
 
     SequencePlayer& m_player;
@@ -61,6 +82,9 @@ private:
 
     PlayerSettings m_settings;
     FileLibrary m_files;
+    FppIdentity m_identity;
+    std::unique_ptr<FppDiscovery> m_discovery;
+    OledDisplay m_oled;
 
     std::unique_ptr<Impl> m_impl;
     std::thread m_thread;

@@ -52,7 +52,7 @@ void RenardOutput::OutputFrame(uint8_t* data)
 		m_data[2 + i] = Sanitize(data[StartChannel - 1 + i]);
 	}
 
-	Send(m_data.data(), m_data.size());
+	Submit(m_data);
 }
 
 void RenardOutput::Close()

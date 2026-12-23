@@ -1,31 +1,25 @@
-// First, because on Windows it has to pull in winsock2.h before anything else
-// gets the chance to include windows.h.
-#include <httplib.h>
+#include "WebServerImpl.h"
 
-#include "WebServer.h"
+#include "NetInfo.h"
 
 #include "../config.h"
+#include "../outputs/SerialSender.h"
 #include "../players/PlayListManager.h"
 #include "../players/SequencePlayer.h"
 
 #include "WebIndex.h"
-
-#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <array>
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 
 using nlohmann::json;
 namespace fs = std::filesystem;
-
-struct WebServer::Impl
-{
-	httplib::Server Server;
-};
+using namespace Web;
 
 namespace
 {
@@ -37,51 +31,6 @@ namespace
 	// Left free on the disk, so a big upload cannot fill the SD card the
 	// operating system is running from.
 	constexpr uint64_t kReservedSpace = 100ULL * 1024 * 1024;
-
-	// Thrown by a handler to answer with a message meant for the user.
-	struct ApiError
-	{
-		int Status;
-		std::string Message;
-	};
-
-	void Send(httplib::Response& res, json const& body, int status = 200)
-	{
-		res.status = status;
-		// File names on disk are not guaranteed to be valid UTF-8.
-		res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
-	}
-
-	httplib::Server::Handler Guarded(httplib::Server::Handler handler)
-	{
-		return [handler = std::move(handler)](httplib::Request const& req, httplib::Response& res)
-		{
-			try
-			{
-				handler(req, res);
-			}
-			catch (ApiError const& error)
-			{
-				Send(res, { { "error", error.Message } }, error.Status);
-			}
-			catch (json::exception const&)
-			{
-				Send(res, { { "error", "The request was not understood." } }, 400);
-			}
-			catch (std::exception const& ex)
-			{
-				Send(res, { { "error", ex.what() } }, 500);
-			}
-		};
-	}
-
-	void Require(bool ok, std::string message, int status = 400)
-	{
-		if (!ok)
-		{
-			throw ApiError{ status, std::move(message) };
-		}
-	}
 
 	// The loader falls back to defaults for anything malformed, which is right
 	// for a file edited by hand but would hide mistakes made here.
@@ -118,19 +67,146 @@ namespace
 		}
 		return schedules;
 	}
+
+	std::string LocalClock(char const* format)
+	{
+		std::time_t const now = std::time(nullptr);
+		std::tm local{};
+#ifdef _WIN32
+		localtime_s(&local, &now);
+#else
+		localtime_r(&now, &local);
+#endif
+		char text[32]{};
+		std::strftime(text, sizeof(text), format, &local);
+		return text;
+	}
+
+	std::string DayAndTime(NextStart const& next)
+	{
+		return Schedule::DayName(next.Date) + " " + ScheduleJson::FormatTime(next.Time).substr(0, 5);
+	}
+
+	json OledToJson(OledSettings const& oled)
+	{
+		return { { "panel", oled.Panel }, { "bus", oled.Bus }, { "address", oled.Address }, { "flip", oled.Flip } };
+	}
+
+	OledSettings OledFromJson(json const& doc, OledSettings oled)
+	{
+		oled.Panel = doc.value("panel", oled.Panel);
+		oled.Bus = doc.value("bus", oled.Bus);
+		oled.Address = std::clamp(doc.value("address", oled.Address), 0x03, 0x77);
+		oled.Flip = doc.value("flip", oled.Flip);
+
+		auto const panels = OledDisplay::Panels();
+		if (std::find(panels.begin(), panels.end(), oled.Panel) == panels.end())
+		{
+			oled.Panel.clear();
+		}
+		// It gets opened and written to, so nothing but an I2C bus will do.
+		if (!oled.Bus.starts_with("/dev/i2c-") || oled.Bus.find('/', 5) != std::string::npos)
+		{
+			oled.Bus = OledSettings{}.Bus;
+		}
+		return oled;
+	}
+
+	std::string NewUuid()
+	{
+		std::random_device random;
+		char text[40];
+		std::snprintf(text, sizeof(text), "%08x-%04x-4%03x-%04x-%04x%08x", random(), random() & 0xFFFF,
+			random() & 0xFFF, 0x8000 | (random() & 0x3FFF), random() & 0xFFFF, random());
+		return text;
+	}
+}
+
+void Web::Send(httplib::Response& res, json const& body, int status)
+{
+	res.status = status;
+	res.set_content(Dump(body, -1), "application/json");
+}
+
+std::string Web::Dump(json const& doc, int indent)
+{
+	// File names on disk are not guaranteed to be valid UTF-8.
+	return doc.dump(indent, ' ', false, json::error_handler_t::replace);
+}
+
+void Web::Require(bool ok, std::string message, int status)
+{
+	if (!ok)
+	{
+		throw ApiError{ status, std::move(message) };
+	}
+}
+
+httplib::Server::Handler Web::Guarded(httplib::Server::Handler handler)
+{
+	return [handler = std::move(handler)](httplib::Request const& req, httplib::Response& res)
+	{
+		try
+		{
+			handler(req, res);
+		}
+		catch (ApiError const& error)
+		{
+			Send(res, { { "error", error.Message } }, error.Status);
+		}
+		catch (json::exception const&)
+		{
+			Send(res, { { "error", "The request was not understood." } }, 400);
+		}
+		catch (std::exception const& ex)
+		{
+			Send(res, { { "error", ex.what() } }, 500);
+		}
+	};
+}
+
+bool Web::WriteFile(fs::path const& target, std::string const& content)
+{
+	fs::path temporary = target;
+	temporary += ".tmp";
+	{
+		std::ofstream output(temporary, std::ios::trunc);
+		output << content << std::endl;
+		output.close();
+		if (!output)
+		{
+			return false;
+		}
+	}
+	std::error_code ec;
+	fs::rename(temporary, target, ec);
+	return !ec;
 }
 
 WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mutex& mutex,
 	std::string showFolder, bool forceMultisync) :
 	m_player(player), m_playlists(playlists), m_mutex(mutex), m_showFolder(std::move(showFolder)),
-	m_forceMultisync(forceMultisync), m_files(fs::path(m_showFolder)), m_impl(std::make_unique<Impl>()),
+	m_forceMultisync(forceMultisync), m_files(fs::path(m_showFolder)),
+	m_oled([this] { return GetOledContent(); }), m_impl(std::make_unique<Impl>()),
 	m_logger(spdlog::get("miniplayer"))
 {
 	LoadSettings();
+	m_identity.HostName = NetInfo::HostName();
+	m_identity.Model = HardwareModel();
+	if (m_settings.Uuid.empty())
+	{
+		m_settings.Uuid = NewUuid();
+		if (!SaveSettings())
+		{
+			m_logger->warn("Could not write to the show folder");
+		}
+	}
+	m_identity.Uuid = m_settings.Uuid;
 	ApplySettings();
 	AddRoutes();
 	AddFileRoutes();
 	AddPlaybackRoutes();
+	AddFppRoutes();
 }
 
 WebServer::~WebServer()
@@ -170,6 +246,11 @@ void WebServer::Start(int port)
 	}
 	m_thread = std::thread([this] { m_impl->Server.listen_after_bind(); });
 	m_logger->info("Web interface on port {}", port);
+
+	m_identity.WebPort = port;
+	m_discovery = std::make_unique<FppDiscovery>(m_identity);
+	m_discovery->Start();
+	m_oled.Configure(m_settings.Oled);
 }
 
 void WebServer::LoadSettings()
@@ -185,6 +266,9 @@ void WebServer::LoadSettings()
 		m_settings.AudioDevice = doc.value("audioDevice", std::string());
 		m_settings.Volume = std::clamp(doc.value("volume", 100), 0, 100);
 		m_settings.Multisync = doc.value("multisync", false);
+		m_settings.Uuid = doc.value("uuid", std::string());
+		m_settings.SerialPorts = doc.value("serialPorts", std::map<std::string, std::string>{});
+		m_settings.Oled = OledFromJson(doc.value("oled", json::object()), {});
 	}
 	catch (json::exception const& ex)
 	{
@@ -194,25 +278,14 @@ void WebServer::LoadSettings()
 
 bool WebServer::SaveSettings() const
 {
-	fs::path const target = fs::path(m_showFolder) / kSettingsFile;
-	fs::path temporary = target;
-	temporary += ".tmp";
-	{
-		std::ofstream output(temporary, std::ios::trunc);
-		output << json{
-			{ "audioDevice", m_settings.AudioDevice },
-			{ "volume", m_settings.Volume },
-			{ "multisync", m_settings.Multisync },
-		}.dump(4, ' ', false, json::error_handler_t::replace) << std::endl;
-		output.close();
-		if (!output)
-		{
-			return false;
-		}
-	}
-	std::error_code ec;
-	fs::rename(temporary, target, ec);
-	return !ec;
+	return WriteFile(fs::path(m_showFolder) / kSettingsFile, Dump({
+		{ "audioDevice", m_settings.AudioDevice },
+		{ "volume", m_settings.Volume },
+		{ "multisync", m_settings.Multisync },
+		{ "uuid", m_settings.Uuid },
+		{ "serialPorts", m_settings.SerialPorts },
+		{ "oled", OledToJson(m_settings.Oled) },
+	}));
 }
 
 void WebServer::ApplySettings()
@@ -220,6 +293,45 @@ void WebServer::ApplySettings()
 	m_player.Audio().SetDevice(m_settings.AudioDevice);
 	m_player.Audio().SetVolume(m_settings.Volume);
 	m_player.SetMultisync(m_settings.Multisync || m_forceMultisync);
+	m_player.SetSerialPorts(m_settings.SerialPorts);
+}
+
+OledContent WebServer::GetOledContent()
+{
+	OledContent content;
+	auto const addresses = NetInfo::LocalAddresses();
+	content.Address = addresses.empty() ? "No network" : addresses.front();
+	if (m_identity.WebPort != 80 && !addresses.empty())
+	{
+		content.Address += ":" + std::to_string(m_identity.WebPort);
+	}
+
+	std::lock_guard const lock(m_mutex);
+	content.Clock = LocalClock("%H:%M");
+	content.Playing = m_player.IsPlaying();
+	if (content.Playing)
+	{
+		content.Title = fs::path(m_player.GetSequenceName()).stem().string();
+		content.Detail = m_playlists.GetPlayingName();
+		content.ElapsedMS = static_cast<uint64_t>(m_player.GetCurrentFrame()) * m_player.GetStepTimeMS();
+		content.DurationMS = m_player.GetDurationMS();
+	}
+	else if (!m_player.GetLastError().empty())
+	{
+		content.Title = "Problem";
+		content.Detail = m_player.GetLastError();
+	}
+	else if (auto const next = m_playlists.GetNextStart(); next)
+	{
+		content.Title = next->PlayListName;
+		content.Detail = "Starts " + DayAndTime(*next);
+	}
+	else
+	{
+		content.Title = "Ready";
+		content.Detail = "Nothing scheduled";
+	}
+	return content;
 }
 
 std::string WebServer::SaveShow()
@@ -231,22 +343,12 @@ std::string WebServer::SaveShow()
 
 json WebServer::Status() const
 {
-	std::time_t const now = std::time(nullptr);
-	std::tm local{};
-#ifdef _WIN32
-	localtime_s(&local, &now);
-#else
-	localtime_r(&now, &local);
-#endif
-	char clock[32]{};
-	std::strftime(clock, sizeof(clock), "%Y-%m-%dT%H:%M:%S", &local);
-
 	bool const playing = m_player.IsPlaying();
 	PlayMode const mode = m_playlists.GetMode();
 
 	json status{
 		{ "version", PROJECT_VER },
-		{ "time", clock },
+		{ "time", LocalClock("%Y-%m-%dT%H:%M:%S") },
 		{ "playing", playing },
 		{ "mode", mode == PlayMode::Manual ? "manual" : mode == PlayMode::Schedule ? "schedule" : "idle" },
 		{ "playlist", m_playlists.GetPlayingName() },
@@ -296,13 +398,16 @@ void WebServer::AddRoutes()
 			}
 			// There is no login, so the thing to stop is some other web page
 			// open in the same browser posting commands here. A page from
-			// another origin cannot send a custom header without permission.
-			if (!req.has_header("X-Mini-Player"))
+			// another origin needs permission, which it does not get, for a
+			// custom header, for JSON and for any method but POST. FPP Connect
+			// always sends one of the latter two.
+			bool const json = req.get_header_value("Content-Type").starts_with("application/json");
+			if (req.method == "POST" && !json && !req.has_header("X-Mini-Player") && !req.path.starts_with("/api/system/"))
 			{
 				Send(res, { { "error", "Missing X-Mini-Player header." } }, 403);
 				return httplib::Server::HandlerResponse::Handled;
 			}
-			if (req.path != "/api/files" && req.get_header_value_u64("Content-Length") > kMaxJsonBody)
+			if (!req.path.starts_with("/api/file") && req.get_header_value_u64("Content-Length") > kMaxJsonBody)
 			{
 				Send(res, { { "error", "The request is too large." } }, 413);
 				return httplib::Server::HandlerResponse::Handled;
@@ -384,6 +489,14 @@ void WebServer::AddRoutes()
 				{ "volume", m_settings.Volume },
 				{ "multisync", m_settings.Multisync || m_forceMultisync },
 				{ "multisyncForced", m_forceMultisync },
+				{ "fppOutputs", m_player.HasFppOutputs() },
+				{ "serialOutputs", SerialStatus() },
+				{ "serialDevices", SerialSender::ListPorts() },
+				{ "oledSupported", OledDisplay::IsSupported() },
+				{ "oledPanels", OledDisplay::Panels() },
+				{ "oledBuses", OledDisplay::Buses() },
+				{ "oled", OledToJson(m_settings.Oled) },
+				{ "oledError", m_oled.GetError() },
 				{ "showFolder", fs::absolute(m_files.Root(), ec).string() },
 				{ "freeBytes", ec ? 0 : static_cast<uint64_t>(space.available) },
 			});
@@ -394,16 +507,50 @@ void WebServer::AddRoutes()
 		{
 			json const body = json::parse(req.body);
 
-			std::lock_guard const lock(m_mutex);
+			std::unique_lock lock(m_mutex);
 			PlayerSettings changed = m_settings;
 			changed.AudioDevice = body.value("audioDevice", changed.AudioDevice);
 			changed.Volume = std::clamp(body.value("volume", changed.Volume), 0, 100);
 			changed.Multisync = body.value("multisync", changed.Multisync);
+			changed.SerialPorts = body.value("serialPorts", changed.SerialPorts);
+			if (body.contains("oled"))
+			{
+				changed.Oled = OledFromJson(body.at("oled"), changed.Oled);
+			}
 			m_settings = changed;
 			ApplySettings();
-			Require(SaveSettings(), "Could not write to the show folder. The change works until the player restarts.", 500);
+			bool const saved = SaveSettings();
+			OledSettings const oled = m_settings.Oled;
+			// Outside the lock: stopping the screen waits for its thread, which
+			// takes the lock to find out what to show.
+			lock.unlock();
+			m_oled.Configure(oled);
+			Require(saved, "Could not write to the show folder. The change works until the player restarts.", 500);
 			Send(res, json::object());
 		}));
+}
+
+json WebServer::SerialStatus() const
+{
+	json outputs = json::array();
+	for (auto const& [port, type] : m_player.GetSerialOutputs())
+	{
+		auto const mapped = m_settings.SerialPorts.find(port);
+		outputs.push_back({ { "port", port }, { "type", type },
+			{ "device", mapped == m_settings.SerialPorts.end() ? port : mapped->second } });
+	}
+	return outputs;
+}
+
+void WebServer::CheckUpload(std::string const& name, uint64_t size) const
+{
+	Require(FileLibrary::IsSafeName(name), "That file name cannot be used. Rename the file and try again.");
+	Require(FileLibrary::KindOf(name) != FileKind::Unsupported,
+		name + " is not a type this player can use. It takes fseq, mp3, wav and flac files, and xlights_networks.xml.", 415);
+
+	std::error_code ec;
+	auto const space = fs::space(m_files.Root(), ec);
+	Require(ec || space.available > kReservedSpace + size, "There is not enough free space for " + name + ".", 507);
 }
 
 void WebServer::AddFileRoutes()
@@ -441,16 +588,8 @@ void WebServer::AddFileRoutes()
 			Guarded([&](auto const&, auto&)
 				{
 					std::string const name = req.get_param_value("name");
-					Require(FileLibrary::IsSafeName(name), "That file name cannot be used. Rename the file and try again.");
+					CheckUpload(name, req.get_header_value_u64("Content-Length"));
 					FileKind const kind = FileLibrary::KindOf(name);
-					Require(kind != FileKind::Unsupported,
-						name + " is not a type this player can use. It takes fseq, mp3, wav and flac files, and xlights_networks.xml.", 415);
-
-					std::error_code ec;
-					auto const space = fs::space(m_files.Root(), ec);
-					uint64_t const size = req.get_header_value_u64("Content-Length");
-					Require(ec || space.available > kReservedSpace + size,
-						"There is not enough free space for " + name + ".", 507);
 
 					upload = m_files.NewUploadPath();
 					std::ofstream output(upload, std::ios::binary | std::ios::trunc);
@@ -467,7 +606,7 @@ void WebServer::AddFileRoutes()
 					Require(problem.empty(), problem);
 					m_logger->info("Uploaded {}", name);
 
-					if (kind == FileKind::Networks)
+					if (kind == FileKind::Networks || kind == FileKind::Universes)
 					{
 						std::lock_guard const lock(m_mutex);
 						m_player.ReloadOutputs();

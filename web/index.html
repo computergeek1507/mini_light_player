@@ -164,7 +164,7 @@ function h(tag, props, ...children) {
     else if (key === 'class' || key.includes('-') || key === 'for') el.setAttribute(key === 'class' ? 'class' : key, value);
     else el[key] = value;
   }
-  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false));
+  el.append(...children.flat(2).filter(c => c !== null && c !== undefined && c !== false));
   return el;
 }
 const button = (label, onclick, cls = '', extra = {}) => h('button', { type: 'button', class: 'btn ' + cls, onclick, ...extra }, label);
@@ -254,7 +254,7 @@ function paintStatus() {
   $('skip').hidden = !s.playing || !s.playlist;
   $('resume').hidden = !(s.held && s.active) || s.playing;
   if (document.activeElement !== $('volume')) $('volume').value = s.volume;
-  const notice = s.outputs === 0 ? 'No controllers are set up yet. Upload xlights_networks.xml from your xLights show folder on the Files page.' : s.message;
+  const notice = s.outputs === 0 ? 'No controllers are set up yet. In xLights, open FPP Connect and send UDP Out to this player, or upload xlights_networks.xml on the Files page.' : s.message;
   $('notice').hidden = !notice; $('notice').textContent = notice || '';
   const playing = s.playing ? s.playlist + '/' + s.index : '';
   if (playing !== lastPlaying) { lastPlaying = playing; markPlaying(); }
@@ -441,7 +441,7 @@ function viewSchedule() {
 /* ---- Files ---- */
 function queue(list) {
   for (const file of list) {
-    const usable = /\.(fseq|mp3|wav|flac)$/i.test(file.name) || file.name.toLowerCase() === 'xlights_networks.xml';
+    const usable = /\.(fseq|mp3|wav|flac)$/i.test(file.name) || /^(xlights_networks\.xml|co-universes\.json)$/i.test(file.name);
     uploads.push({ file, sent: 0, error: usable ? '' : 'Not a type this player can use. It takes fseq, mp3, wav and flac files, and xlights_networks.xml.', done: false });
   }
   if (location.hash !== '#files') location.hash = 'files'; else render();
@@ -504,7 +504,7 @@ function viewFiles() {
   };
   return [h('div', { class: 'bar' }, h('h2', {}, 'Files')),
     h('div', { class: 'drop' }, button('Upload files', () => $('chooser').click(), 'go'),
-      h('p', {}, 'Choose fseq sequences, their mp3, wav or flac audio, and xlights_networks.xml. You can also drop files anywhere on this page. A file with the same name is replaced.')),
+      h('p', {}, 'Choose fseq sequences, their mp3, wav or flac audio, and xlights_networks.xml, or send them all from xLights with FPP Connect. You can also drop files anywhere on this page. A file with the same name is replaced.')),
     uploads.length ? h('ul', { class: 'sheet' }, uploads.map(u => {
       u.bar = !u.error && !u.done ? h('progress', { max: u.file.size || 1, value: u.sent, 'aria-label': 'Uploading ' + u.file.name }) : null;
       return h('li', {}, h('div', { class: 'what' }, h('strong', {}, u.file.name), u.bar || h('div', { class: 'small ' + (u.error ? 'missing' : 'soft') }, u.error || 'Uploaded')),
@@ -515,6 +515,32 @@ function viewFiles() {
 }
 
 /* ---- Settings ---- */
+function serialLine(output, s, save) {
+  const known = s.serialDevices.includes(output.device);
+  const pick = h('select', { 'aria-label': `Port for ${output.type} on ${output.port}`, onchange: async () => {
+    const ports = Object.fromEntries(s.serialOutputs.filter(o => o.device !== o.port).map(o => [o.port, o.device]));
+    if (pick.value === output.port) delete ports[output.port]; else ports[output.port] = pick.value;
+    if (await save({ serialPorts: ports }, status?.playing ? 'Saved. Used from the next song.' : 'Port saved')) render();
+  } }, [...new Set([output.device, output.port, ...s.serialDevices])].map(d => h('option', { value: d }, base(d))));
+  pick.value = output.device;
+  return h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, `${output.type} on ${output.port}`),
+    h('p', { class: 'small ' + (known ? 'soft' : 'missing') }, known ? 'The serial port this output uses here.'
+      : s.serialDevices.length ? 'That port is not on this machine. Choose the adapter to use instead.' : 'That port is not on this machine. Plug in the adapter, then choose it here.')), pick);
+}
+function oledLine(s, save) {
+  const change = async part => { if (await save({ oled: { ...s.oled, ...part } }, 'Screen saved')) setTimeout(() => { if (view() === 'settings') render(); }, 700); };
+  const pick = (label, options, value, key) => {
+    const select = h('select', { 'aria-label': label, onchange: () => change({ [key]: key === 'address' ? +select.value : select.value }) }, options.map(([v, text]) => h('option', { value: v }, text)));
+    select.value = value; return select;
+  };
+  const buses = [...new Set([s.oled.bus, ...s.oledBuses])];
+  return h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'OLED status screen'),
+      h('p', { class: 'small ' + (s.oledError ? 'missing' : 'soft') }, s.oledError || 'Shows the address, the song and what is next on a small I2C screen.')),
+    h('div', { class: 'row-actions' }, pick('Screen type', [['', 'None'], ...s.oledPanels.map(p => [p, p])], s.oled.panel, 'panel'),
+      s.oled.panel && [pick('I2C bus', buses.map(b => [b, base(b)]), s.oled.bus, 'bus'),
+        pick('I2C address', [...new Set([60, 61, s.oled.address])].map(a => [a, '0x' + a.toString(16).toUpperCase()]), s.oled.address, 'address'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.oled.flip, onchange: e => change({ flip: e.target.checked }) }), 'Upside down')]));
+}
 function viewSettings() {
   const box = h('div', {}, h('p', { class: 'soft' }, 'Loading settings'));
   attempt(async () => {
@@ -528,7 +554,9 @@ function viewSettings() {
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Audio output'), h('p', { class: 'soft small' }, 'Where the music plays: headphone jack, HDMI or a USB sound card.')), h('label', {}, h('span', { hidden: true }, 'Audio output'), device)),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'FPP MultiSync'), h('p', { class: 'soft small' }, s.multisyncForced ? 'Turned on by the command line.' : 'Keeps FPP players in remote mode in step with this one. Used from the next song.')),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: s.multisync, disabled: s.multisyncForced, onchange: e => save({ multisync: e.target.checked }, 'MultiSync saved') }), 'Send sync')),
-      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Controllers'), h('p', { class: 'soft small' }, status ? `${count(status.outputs, 'output')}, ${status.channels.toLocaleString()} channels, from xlights_networks.xml` : '')), button('Upload new setup', () => $('chooser').click())),
+      h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Controllers'), h('p', { class: 'soft small' }, status ? `${count(status.outputs, 'output')}, ${status.channels.toLocaleString()} channels, ` + (s.fppOutputs ? 'sent by FPP Connect. Uploading xlights_networks.xml replaces them.' : 'from xlights_networks.xml') : '')), button('Upload new setup', () => $('chooser').click())),
+      s.serialOutputs.map(port => serialLine(port, s, save)),
+      s.oledSupported && oledLine(s, save),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Show folder'), h('p', { class: 'soft small' }, `${s.showFolder}, ${bytes(s.freeBytes)} free`))),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Version'), h('p', { class: 'soft small' }, status?.version || '')))));
   });
