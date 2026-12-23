@@ -1,6 +1,7 @@
 #include "WebServerImpl.h"
 
 #include "NetInfo.h"
+#include "SystemClock.h"
 
 #include "../config.h"
 #include "../outputs/SerialSender.h"
@@ -10,6 +11,8 @@
 #include "WebIndex.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <array>
 #include <ctime>
 #include <fstream>
@@ -220,6 +223,7 @@ WebServer::WebServer(SequencePlayer& player, PlayListManager& playlists, std::mu
 	AddPlaybackRoutes();
 	AddFppRoutes();
 	AddRemoteRoutes();
+	AddClockRoute();
 }
 
 WebServer::~WebServer()
@@ -281,6 +285,15 @@ void WebServer::LoadSettings()
 		m_settings.Volume = std::clamp(doc.value("volume", 100), 0, 100);
 		m_settings.Multisync = doc.value("multisync", false);
 		m_settings.Uuid = doc.value("uuid", std::string());
+		m_settings.TimeZone = doc.value("timeZone", std::string());
+		if (SystemClock::IsKnownZone(m_settings.TimeZone))
+		{
+			SystemClock::UseZone(m_settings.TimeZone);
+		}
+		else
+		{
+			m_settings.TimeZone.clear();
+		}
 		m_settings.SerialPorts = doc.value("serialPorts", std::map<std::string, std::string>{});
 		m_settings.Oled = OledFromJson(doc.value("oled", json::object()), {});
 		json const remote = doc.value("remoteFalcon", json::object());
@@ -304,6 +317,7 @@ bool WebServer::SaveSettings() const
 		{ "volume", m_settings.Volume },
 		{ "multisync", m_settings.Multisync },
 		{ "uuid", m_settings.Uuid },
+		{ "timeZone", m_settings.TimeZone },
 		{ "serialPorts", m_settings.SerialPorts },
 		{ "oled", OledToJson(m_settings.Oled) },
 		{ "remoteFalcon", {
@@ -507,6 +521,7 @@ json WebServer::Status() const
 	json status{
 		{ "version", PROJECT_VER },
 		{ "time", LocalClock("%Y-%m-%dT%H:%M:%S") },
+		{ "canSetClock", SystemClock::IsSupported() },
 		{ "playing", playing },
 		{ "mode", mode == PlayMode::Manual ? "manual" : mode == PlayMode::Schedule ? "schedule" : "idle" },
 		{ "playlist", m_playlists.GetPlayingName() },
@@ -661,6 +676,8 @@ void WebServer::AddRoutes()
 				{ "oled", OledToJson(m_settings.Oled) },
 				{ "oledError", m_oled.GetError() },
 				{ "remoteFalcon", RemoteToJson() },
+				{ "clockSynchronised", SystemClock::IsSynchronised() },
+				{ "timeZone", m_settings.TimeZone.empty() ? SystemClock::SystemZone() : m_settings.TimeZone },
 				{ "showFolder", fs::absolute(m_files.Root(), ec).string() },
 				{ "freeBytes", ec ? 0 : static_cast<uint64_t>(space.available) },
 			});
@@ -717,6 +734,39 @@ void WebServer::AddRemoteRoutes()
 			}
 			m_remote.Configure(remote);
 			Send(res, json::object());
+		}));
+}
+
+void WebServer::AddClockRoute()
+{
+	m_impl->Server.Post("/api/clock", Guarded([this](auto const& req, auto& res)
+		{
+			auto const received = std::chrono::system_clock::now();
+			json const body = json::parse(req.body);
+			int64_t const wanted = body.at("time").template get<int64_t>();
+			std::string const zone = body.at("timeZone").template get<std::string>();
+
+			Require(SystemClock::IsSupported(), "Set the clock in the settings of this computer.", 404);
+			// 2024 to 2100. A phone can be wrong as well.
+			Require(wanted > 1704067200000 && wanted < 4102444800000, "That time cannot be right.");
+			Require(SystemClock::IsKnownZone(zone), "This system does not know the time zone " + zone + ".");
+
+			std::lock_guard const lock(m_mutex);
+			// NTP is more exact than a phone, and would set it back anyway.
+			int64_t const current = std::chrono::duration_cast<std::chrono::milliseconds>(received.time_since_epoch()).count();
+			if (!SystemClock::IsSynchronised() && std::abs(wanted - current) > 2000)
+			{
+				std::string const problem = SystemClock::Set(wanted);
+				Require(problem.empty(), problem, 403);
+				m_logger->info("Clock set from the web interface, by {} seconds", (wanted - current) / 1000);
+			}
+
+			// Not kept when it is the system's own, so that changing it there
+			// later still has an effect.
+			m_settings.TimeZone = zone == SystemClock::SystemZone() ? std::string() : zone;
+			SystemClock::UseZone(m_settings.TimeZone);
+			Require(SaveSettings(), "Could not write to the show folder. The time zone works until the player restarts.", 500);
+			Send(res, Status());
 		}));
 }
 

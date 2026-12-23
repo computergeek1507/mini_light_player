@@ -72,6 +72,7 @@ for group in audio dialout i2c; do
     if getent group $group >/dev/null; then GROUPS_WANTED="$GROUPS_WANTED $group"; fi
 done
 
+# CAP_NET_BIND_SERVICE is for port 80, CAP_SYS_TIME to set the clock from a phone.
 cat > "$UNIT" <<UNIT_END
 [Unit]
 Description=Mini Light Player
@@ -83,7 +84,7 @@ ExecStart=/usr/local/bin/$NAME "$SHOW" --web=$PORT
 WorkingDirectory=$STATE
 User=$RUN_AS
 SupplementaryGroups=$GROUPS_WANTED
-AmbientCapabilities=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_TIME
 NoNewPrivileges=yes
 Restart=always
 RestartSec=3

@@ -38,7 +38,7 @@ That installs a systemd service which starts at boot, and prints the address of 
 
 On 32-bit Raspberry Pi OS or any other Linux, [build](#building) it on the machine first and pass the binary: `sudo packaging/linux/install.sh build/mini_light_player`. Building takes a while on a Pi and `cmake --build build -j1` avoids running out of memory on a 1 GB one.
 
-`journalctl -u mini_light_player -f` follows the log. A Pi has no battery backed clock, so without a network at boot the time, and with it the schedule, will be wrong. The web interface shows the player's clock.
+`journalctl -u mini_light_player -f` follows the log. See [Clock](#clock) if the Pi has no internet connection.
 
 ## Windows
 
@@ -91,6 +91,16 @@ On Linux and Raspberry Pi, a small I2C screen can show the address, what is play
 <img src="docs/images/oled.png" alt="Address, clock, song, playlist and progress on the OLED screen" width="384">
 
 Wire it to 3.3V, ground, SDA (pin 3) and SCL (pin 5) of the Pi, run the installer once with `--i2c`, and choose the type under Settings. If the picture is shifted by two columns, it is the other of the two chips.
+
+## Clock
+
+Schedules follow the clock of the machine. Most Raspberry Pis have no battery backed clock, so one without internet access continues after a power cut from about when it lost power.
+
+The web interface shows a warning when the player's clock differs from the phone or computer it is open on. **Set clock**, there or under Settings, copies the time and the time zone from that device. The time zone is remembered, and only used by the player. The time is lost again at the next power cut.
+
+To keep it through power cuts, add a DS3231 clock module. It shares the I2C pins with an OLED. Run the installer with `--i2c`, add `dtoverlay=i2c-rtc,ds3231` to `/boot/firmware/config.txt`, reboot, and once the time is right store it with `sudo hwclock -w`. A Raspberry Pi 5 has a clock already and only needs its battery.
+
+A schedule for every day, from 12:00 AM to 12:00 AM, runs all the time and does not depend on the clock.
 
 ## Web interface
 

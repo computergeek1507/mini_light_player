@@ -37,6 +37,9 @@ struct PlayerSettings
 
     OledSettings Oled;
     RemoteFalconSettings Remote;
+
+    // Set along with the clock from a phone, empty to follow the system.
+    std::string TimeZone;
 };
 
 // The web interface and the JSON API behind it.
@@ -60,6 +63,7 @@ private:
     void AddPlaybackRoutes();
     void AddFppRoutes();
     void AddRemoteRoutes();
+    void AddClockRoute();
 
     // Throws if the file is not one to accept.
     void CheckUpload(std::string const& name, uint64_t size) const;

@@ -405,6 +405,20 @@ def web_interface(folder):
     assert status()["next"]["playList"] == "Other"
     upload(carol["name"], fseq(3))
 
+    # The clock is only moved when it is wrong, which here it is not.
+    clock = lambda zone, **more: {"time": int(time.time() * 1000), "timeZone": zone, **more}
+    if WINDOWS:
+        assert not status()["canSetClock"]
+        call("POST", "/api/clock", clock("Asia/Tokyo"), expect=404)
+    elif os.path.exists("/usr/share/zoneinfo/Asia/Tokyo"):
+        for bad in ("Mars/Base", "../../../etc/passwd", "/etc/localtime", ""):
+            call("POST", "/api/clock", clock(bad), expect=400)
+        call("POST", "/api/clock", clock("Asia/Tokyo", time=5), expect=400)
+        shown = call("POST", "/api/clock", clock("Asia/Tokyo"))["time"]
+        tokyo = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).replace(tzinfo=None)
+        assert abs(datetime.datetime.fromisoformat(shown) - tokyo) < datetime.timedelta(seconds=5), shown
+        assert call("GET", "/api/settings")["timeZone"] == "Asia/Tokyo"
+
     call("PUT", "/api/settings", {"volume": 40, "multisync": True})
     s = call("GET", "/api/settings")
     assert s["volume"] == 40 and s["multisync"] and s["audioDevice"] == "", s
