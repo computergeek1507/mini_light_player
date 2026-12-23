@@ -254,7 +254,7 @@ jobs:
           sudo ./install.sh
           curl -fsS --retry 5 --retry-connrefused http://localhost/api/show | grep Kept
           # It has to come back by itself.
-          sudo pkill -9 -f /usr/local/bin/mini_light_player
+          sudo systemctl kill -s KILL mini_light_player
           sleep 5
           status
 
