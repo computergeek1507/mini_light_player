@@ -109,6 +109,12 @@ POLKIT_END
     chmod 644 "$POLKIT"
 fi
 
+if [ ! -d /run/systemd/system ]; then
+    # In an SD card image being made, see packaging/pi.
+    systemctl enable $NAME
+    echo "Installed. It starts at the next boot."
+    exit 0
+fi
 systemctl daemon-reload
 systemctl enable $NAME >/dev/null 2>&1
 systemctl restart $NAME

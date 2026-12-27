@@ -1,0 +1,57 @@
+name: try image
+'on':
+  push:
+    branches:
+    - pi-image-test
+jobs:
+  pi-image:
+    name: raspberry pi image
+    runs-on: ubuntu-24.04-arm
+    steps:
+    - uses: actions/checkout@v4
+    - run: curl -fsSLO https://github.com/computergeek1507/mini_light_player/releases/download/latest/mini_light_player-linux-arm64.tar.gz
+    - name: Find the newest Raspberry Pi OS
+      id: base
+      run: 'set -euo pipefail
+
+        curl -fsSL --retry 5 -o os_list.json https://downloads.raspberrypi.com/os_list_imagingutility_v4.json
+
+        read -r url sha < <(python3 packaging/pi/os_list.py base os_list.json)
+
+        echo "$url"
+
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+        '
+    - name: Cache Raspberry Pi OS
+      uses: actions/cache@v4
+      with:
+        path: base.img.xz
+        key: raspios-${{ steps.base.outputs.sha }}
+    - name: Download Raspberry Pi OS
+      run: '[ -f base.img.xz ] || curl -fsSL --retry 5 -o base.img.xz ''${{ steps.base.outputs.url
+        }}''
+
+        echo ''${{ steps.base.outputs.sha }}  base.img.xz'' | sha256sum -c
+
+        '
+    - name: Build and try the image
+      run: "set -euo pipefail\nsudo apt-get update\nsudo apt-get install -y --no-install-recommends\
+        \ systemd-container xz-utils\ntar xzf mini_light_player-linux-arm64.tar.gz\n\
+        mkdir -p dist\nsudo packaging/pi/build-image.sh base.img.xz mini_light_player/mini_light_player\
+        \ \\\n  dist/mini_light_player-pi-arm64.img.xz\n"
+    - name: Describe it for Raspberry Pi Imager
+      env:
+        RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+      run: "python3 packaging/pi/os_list.py manifest os_list.json dist/mini_light_player-pi-arm64.img.xz\
+        \ \\\n  \"https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/mini_light_player-pi-arm64.img.xz\"\
+        \ \\\n  | tee dist/mini_light_player-pi.rpi-imager-manifest\n"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: mini_light_player-pi-image
+        path: dist/*
+        compression-level: 0
+        retention-days: 7
+        if-no-files-found: error
