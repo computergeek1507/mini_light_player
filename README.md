@@ -24,6 +24,21 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 
 ## Raspberry Pi and Linux
 
+### SD card image
+
+The quickest way to a Raspberry Pi 3, 4, 5 or Zero 2 W. The image is Raspberry Pi OS Lite (64-bit) with the player installed and I2C turned on for an [OLED](#oled-status-screen).
+
+1. Install [Raspberry Pi Imager](https://www.raspberrypi.com/software/) 2 or newer.
+2. Download [mini_light_player-pi.rpi-imager-manifest](../../releases/download/latest/mini_light_player-pi.rpi-imager-manifest) and open it with Imager. It downloads the image by itself, and with this file it offers to set up Wi-Fi, a user and SSH. Get the file again each time, as the latest build is replaced.
+3. Choose the board, *Mini Light Player* and the card, and write it.
+4. Start the Pi and open <http://lightplayer.local>, or the name given in Imager. The first start takes a few minutes.
+
+With a network cable, none of the customisation is needed. Then `mini_light_player-pi-arm64.img.xz` can also be written directly, with *Use custom* in Imager or another program. Under Settings, set the clock once, which also sets the time zone.
+
+Writing the card again erases the show on it. To update the player and keep the show, log in with SSH and run the installer below.
+
+### Installer
+
 On a Raspberry Pi use Raspberry Pi OS **Lite**, Bookworm or newer. The desktop version also works, but its sound server tends to hold on to the sound card.
 
 On a 64-bit Pi, download `mini_light_player-linux-arm64.tar.gz` from the [latest build](../../releases/tag/latest), then as below. On a PC with Ubuntu, Kubuntu or Debian, use `mini_light_player-linux-amd64.tar.gz` instead.
@@ -202,7 +217,7 @@ This fetches [FTXUI](https://github.com/ArthurSonzogni/FTXUI) (MIT licensed, no 
 
 ## Prebuilt binaries
 
-Every push to `main` builds a Windows `.exe`, a Linux x86_64 AppImage, and Linux archives with an installer for the Raspberry Pi (arm64) and PCs (amd64) — and once all tests pass, publishes them as the [latest prerelease](../../releases/tag/latest), replacing the one before. Pushing a `v*` tag makes a permanent [release](../../releases):
+Every push to `main` builds a Windows `.exe`, a Linux x86_64 AppImage, and Linux archives with an installer for the Raspberry Pi (arm64) and PCs (amd64), and an SD card image for the Raspberry Pi — and once all tests pass, publishes them as the [latest prerelease](../../releases/tag/latest), replacing the one before. Pushing a `v*` tag makes a permanent [release](../../releases):
 
 ```
 git tag v0.1.0

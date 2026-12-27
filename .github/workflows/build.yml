@@ -289,9 +289,72 @@ jobs:
           tar xzf mini_light_player-linux-amd64.tar.gz
           python3 tests/web_test.py mini_light_player/mini_light_player
 
+  # Raspberry Pi OS Lite with the player installed, to write to an SD card.
+  pi-image:
+    name: raspberry pi image
+    if: github.event_name != 'pull_request'
+    needs: service
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mini_light_player-linux-arm64
+
+      - name: Find the newest Raspberry Pi OS
+        id: base
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 -o os_list.json https://downloads.raspberrypi.com/os_list_imagingutility_v4.json
+          read -r url sha < <(python3 packaging/pi/os_list.py base os_list.json)
+          echo "$url"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Raspberry Pi OS
+        uses: actions/cache@v4
+        with:
+          path: base.img.xz
+          key: raspios-${{ steps.base.outputs.sha }}
+
+      - name: Download Raspberry Pi OS
+        run: |
+          set -euo pipefail
+          [ -f base.img.xz ] || curl -fsSL --retry 5 -o base.img.xz '${{ steps.base.outputs.url }}'
+          # The list has the checksum of the unpacked image.
+          xz -dc -T0 base.img.xz | sha256sum | grep -F '${{ steps.base.outputs.sha }}'
+
+      - name: Build and try the image
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends systemd-container xz-utils
+          tar xzf mini_light_player-linux-arm64.tar.gz
+          mkdir -p dist
+          sudo packaging/pi/build-image.sh base.img.xz mini_light_player/mini_light_player \
+            dist/mini_light_player-pi-arm64.img.xz
+
+      - name: Describe it for Raspberry Pi Imager
+        env:
+          RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+        run: |
+          python3 packaging/pi/os_list.py manifest os_list.json dist/mini_light_player-pi-arm64.img.xz \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/mini_light_player-pi-arm64.img.xz" \
+            | tee dist/mini_light_player-pi.rpi-imager-manifest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mini_light_player-pi-image
+          path: dist/*
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
   release:
     name: publish release
-    needs: [windows, linux, service, install, ubuntu-26]
+    needs: [windows, linux, service, install, ubuntu-26, pi-image]
     # A v* tag makes a release of its own. Every commit to main replaces the
     # "latest" prerelease, once everything above has passed.
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -319,6 +382,7 @@ jobs:
              dist/mini_light_player-linux-x86_64-tui.AppImage
           cp artifacts/mini_light_player-linux-arm64/mini_light_player-linux-arm64.tar.gz dist/
           cp artifacts/mini_light_player-linux-amd64/mini_light_player-linux-amd64.tar.gz dist/
+          cp artifacts/mini_light_player-pi-image/* dist/
 
       - name: Publish the tagged version
         if: github.ref_type == 'tag'
