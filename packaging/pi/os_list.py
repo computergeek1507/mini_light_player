@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Raspberry Pi's list of operating systems, for building our image on theirs.
 
-  os_list.py base LIST                  prints address and SHA-256 of the newest Lite image
+  os_list.py base LIST                  prints the address of the newest Lite image and the
+                                        SHA-256 it has once unpacked
   os_list.py manifest LIST IMAGE URL    prints a list with only our IMAGE.img.xz, found at URL
 
 Raspberry Pi Imager offers to set up Wi-Fi, a user and SSH only for images that
@@ -74,7 +75,7 @@ def main():
         listing = json.load(f)
     if command == "base":
         base = lite(listing)
-        print(base["url"], base["image_download_sha256"])
+        print(base["url"], base["extract_sha256"])
     else:
         json.dump(manifest(listing, *rest), sys.stdout, indent=2)
         print()

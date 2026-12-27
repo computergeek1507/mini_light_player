@@ -45,7 +45,7 @@ jobs:
     - name: Describe it for Raspberry Pi Imager
       env:
         RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
-      run: "python3 packaging/pi/os_list.py manifest os_list.json dist/mini_light_player-pi-arm64.img.xz\
+      run: "python3 -c "import json;import re;t=json.load(open('os_list.json'));print(json.dumps([e for e in t['os_list'] if 'subitems' not in e][:2],indent=1)[:3000])"; python3 packaging/pi/os_list.py manifest os_list.json dist/mini_light_player-pi-arm64.img.xz\
         \ \\\n  \"https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/mini_light_player-pi-arm64.img.xz\"\
         \ \\\n  | tee dist/mini_light_player-pi.rpi-imager-manifest\n"
     - uses: actions/upload-artifact@v4
