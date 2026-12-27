@@ -39,12 +39,12 @@ mount "${LOOP}p1" "$ROOT/boot/firmware"
 
 # --- Install -----------------------------------------------------------------
 
-mkdir "$ROOT/tmp/player"
-cp "$BINARY" "$ROOT/tmp/player/mini_light_player"
-cp "$HERE/../linux/install.sh" "$ROOT/tmp/player/"
+mkdir "$ROOT/opt/player"
+cp "$BINARY" "$ROOT/opt/player/mini_light_player"
+cp "$HERE/../linux/install.sh" "$ROOT/opt/player/"
 systemd-nspawn --quiet --directory="$ROOT" --machine=$MACHINE --resolv-conf=off --timezone=off \
-    /bin/sh /tmp/player/install.sh
-rm -r "$ROOT/tmp/player"
+    /bin/sh /opt/player/install.sh
+rm -r "$ROOT/opt/player"
 
 # Found as lightplayer.local, unless Raspberry Pi Imager gives it another name.
 OLD=$(cat "$ROOT/etc/hostname")
