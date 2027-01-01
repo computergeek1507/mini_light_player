@@ -275,6 +275,20 @@ void OutputManager::AddSerial(std::unique_ptr<BaseOutput> output, std::string co
 	m_serialOutputs.emplace_back(port, type);
 }
 
+void OutputManager::AddColorlight(ColorlightSettings const& settings)
+{
+	if (settings.Interface.empty() || !Fits("Colorlight", settings.StartChannel, settings.Channels()))
+	{
+		return;
+	}
+	auto output = std::make_unique<ColorlightOutput>(settings);
+	uint64_t const last = output->StartChannel + output->Channels - 1;
+	m_channelCount = std::max(m_channelCount, last);
+	m_logger->debug("Adding Output Colorlight {}x{} on {} channels: {}-{}",
+		settings.Width, settings.Height, settings.Interface, output->StartChannel, last);
+	m_outputs.push_back(std::move(output));
+}
+
 bool OutputManager::LoadFppUniverses(std::string const& path)
 {
 	std::ifstream input(path);

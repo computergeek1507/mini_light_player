@@ -347,6 +347,7 @@ void SequencePlayer::LoadOutputs()
 	std::string const universes = m_showFolder + "/co-universes.json";
 	std::error_code ec;
 	m_fppOutputs = std::filesystem::exists(universes, ec) && m_outputManager->LoadFppUniverses(universes);
+	m_outputManager->AddColorlight(m_colorlight);
 }
 
 void SequencePlayer::SetSerialPorts(std::map<std::string, std::string> ports)
@@ -354,6 +355,15 @@ void SequencePlayer::SetSerialPorts(std::map<std::string, std::string> ports)
 	if (ports != m_serialPorts)
 	{
 		m_serialPorts = std::move(ports);
+		ReloadOutputs();
+	}
+}
+
+void SequencePlayer::SetColorlight(ColorlightSettings const& settings)
+{
+	if (settings != m_colorlight)
+	{
+		m_colorlight = settings;
 		ReloadOutputs();
 	}
 }

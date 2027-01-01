@@ -2,6 +2,7 @@
 #define OUTPUTMANAGER_H
 
 #include "BaseOutput.h"
+#include "ColorlightOutput.h"
 
 #include "spdlog/spdlog.h"
 
@@ -24,6 +25,9 @@ public:
     // xLights' FPP Connect sends them. They take the place of the network
     // outputs loaded so far. Serial outputs stay, since this file has none.
     bool LoadFppUniverses(std::string const& path);
+
+    // LED panels, which neither file describes. Call after loading those.
+    void AddColorlight(ColorlightSettings const& settings);
 
     // Which port to use for a port name in the configuration, for a setup made
     // on another computer. Applied to what is loaded afterwards.

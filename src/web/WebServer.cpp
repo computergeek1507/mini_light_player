@@ -123,6 +123,38 @@ namespace
 		return oled;
 	}
 
+	json ColorlightToJson(ColorlightSettings const& panels)
+	{
+		return { { "interface", panels.Interface }, { "width", panels.Width }, { "height", panels.Height },
+			{ "startChannel", panels.StartChannel }, { "order", panels.Order },
+			{ "brightness", panels.Brightness }, { "gamma", panels.Gamma } };
+	}
+
+	// Throws if they make no sense.
+	ColorlightSettings ColorlightFromJson(json const& doc, ColorlightSettings panels)
+	{
+		panels.Interface = doc.value("interface", panels.Interface);
+		panels.Width = doc.value("width", panels.Width);
+		panels.Height = doc.value("height", panels.Height);
+		int64_t const start = doc.value("startChannel", static_cast<int64_t>(panels.StartChannel));
+		panels.Order = doc.value("order", panels.Order);
+		panels.Brightness = std::clamp(doc.value("brightness", panels.Brightness), 0, 100);
+		panels.Gamma = std::clamp(doc.value("gamma", panels.Gamma), 0.1, 5.0);
+
+		Require(panels.Width >= 1 && panels.Width <= 4096 && panels.Height >= 1 && panels.Height <= 4096,
+			"The width and height of the panels must be between 1 and 4096 pixels.");
+		// The player holds this many channels.
+		constexpr int64_t limit = 8192 * 1024;
+		Require(start >= 1 && start <= limit && static_cast<int64_t>(panels.Channels()) <= limit - (start - 1),
+			"The panels do not fit in the channels this player can use. Check the start channel and the size.");
+		panels.StartChannel = static_cast<uint64_t>(start);
+
+		std::string sorted = panels.Order;
+		std::sort(sorted.begin(), sorted.end());
+		Require(sorted == "BGR", "The color order must be made of R, G and B.");
+		return panels;
+	}
+
 	std::string NewUuid()
 	{
 		std::random_device random;
@@ -334,6 +366,7 @@ void WebServer::LoadSettings()
 		json const remote = doc.value("remoteFalcon", json::object());
 		m_settings.Remote = RemoteFromJson(remote, {});
 		m_settings.Remote.Synced = remote.value("synced", std::string());
+		m_settings.Colorlight = ColorlightFromJson(doc.value("colorlight", json::object()), {});
 	}
 	catch (json::exception const& ex)
 	{
@@ -355,6 +388,7 @@ bool WebServer::SaveSettings() const
 		{ "uuid", m_settings.Uuid },
 		{ "timeZone", m_settings.TimeZone },
 		{ "serialPorts", m_settings.SerialPorts },
+		{ "colorlight", ColorlightToJson(m_settings.Colorlight) },
 		{ "oled", OledToJson(m_settings.Oled) },
 		{ "remoteFalcon", {
 			{ "enabled", m_settings.Remote.Enabled },
@@ -376,6 +410,7 @@ void WebServer::ApplySettings()
 	m_playlists.SetSuspended(m_settings.Follow);
 	m_follower.SetEnabled(m_settings.Follow);
 	m_player.SetSerialPorts(m_settings.SerialPorts);
+	m_player.SetColorlight(m_settings.Colorlight);
 }
 
 OledContent WebServer::GetOledContent()
@@ -737,6 +772,7 @@ void WebServer::AddRoutes()
 				{ "fppOutputs", m_player.HasFppOutputs() },
 				{ "serialOutputs", SerialStatus() },
 				{ "serialDevices", SerialSender::ListPorts() },
+				{ "colorlight", ColorlightStatus() },
 				{ "oledSupported", OledDisplay::IsSupported() },
 				{ "oledPanels", OledDisplay::Panels() },
 				{ "oledBuses", OledDisplay::Buses() },
@@ -775,6 +811,10 @@ void WebServer::AddRoutes()
 				}
 			}
 			changed.SerialPorts = body.value("serialPorts", changed.SerialPorts);
+			if (body.contains("colorlight"))
+			{
+				changed.Colorlight = ColorlightFromJson(body.at("colorlight"), changed.Colorlight);
+			}
 			if (body.contains("oled"))
 			{
 				changed.Oled = OledFromJson(body.at("oled"), changed.Oled);
@@ -926,6 +966,20 @@ json WebServer::SerialStatus() const
 			{ "device", mapped == m_settings.SerialPorts.end() ? port : mapped->second } });
 	}
 	return outputs;
+}
+
+json WebServer::ColorlightStatus() const
+{
+	json ports = json::array();
+	for (auto const& [name, detail] : RawEthernet::listInterfaces())
+	{
+		ports.push_back({ { "name", name }, { "detail", detail } });
+	}
+	json status = ColorlightToJson(m_settings.Colorlight);
+	status["ports"] = std::move(ports);
+	status["error"] = m_settings.Colorlight.Interface.empty() ? std::string()
+		: ColorlightOutput::Check(m_settings.Colorlight.Interface);
+	return status;
 }
 
 void WebServer::CheckUpload(std::string const& name, uint64_t size) const

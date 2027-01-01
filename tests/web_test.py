@@ -284,11 +284,83 @@ def serial_ports(ddp):
         os.close(slave)
 
 
+def colorlight(ddp):
+    """Panels on a Colorlight card, with the loopback port standing in for the cable."""
+    settings = lambda: call("GET", "/api/settings")["colorlight"]
+    assert settings()["interface"] == "" and settings()["error"] == ""
+    for wrong in ({"width": 0}, {"height": 5000}, {"order": "RGG"}, {"startChannel": 0},
+                  {"startChannel": 8192 * 1024}, {"width": 4096, "height": 4096}):
+        call("PUT", "/api/settings", {"colorlight": wrong}, expect=400)
+    call("PUT", "/api/settings", {"colorlight": {"interface": "nothere0"}})
+    assert settings()["error"], "a missing port should be reported"
+    call("PUT", "/api/settings", {"colorlight": {"interface": ""}})
+
+    try:
+        wire = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+    except PermissionError:
+        print("colorlight output not tested, that needs root")
+        return
+    wire.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 24)
+    wire.bind(("lo", 0))
+    wire.setblocking(False)
+
+    # Wider than one packet, and more rows than a byte counts.
+    width, height, start = 600, 260, 5
+    call("PUT", "/api/settings", {"colorlight": {"interface": "lo", "width": width, "height": height,
+                                                 "startChannel": start, "order": "GRB", "brightness": 50}})
+    assert settings()["error"] == "" and settings()["width"] == width
+    upload("xlights_networks.xml", NETWORKS)
+    assert status()["channels"] == start - 1 + width * height * 3, status()
+
+    count, frames = start - 1 + width * height * 3, 20
+    # Every channel different from its neighbours, so a shift would show.
+    body = bytes(i * 7 % 251 for i in range(count))
+    head = b"PSEQ" + struct.pack("<HBBHIIBBBBBBQ", 32, 0, 2, 32, count, frames, 50, 0, 0, 0, 0, 0, 1)
+    upload("Panels.fseq", head.ljust(32, b"\0") + body * frames)
+    call("POST", "/api/play", {"sequence": "sequences/Panels.fseq"})
+
+    packets = []
+    end = time.time() + 2
+    while time.time() < end:
+        try:
+            data, where = wire.recvfrom(2000)
+        except BlockingIOError:
+            time.sleep(0.001)
+            continue
+        if where[2] != 4 and data[:12] == bytes.fromhex("112233445566222233445566"):  # 4: the outgoing copy
+            packets.append(data[12:])
+    wire.close()
+
+    shown = [i for i, p in enumerate(packets) if p[:2] == b"\x01\x01"]
+    assert 15 <= len(shown) <= frames + 3, len(shown)
+    first = packets[:shown[0] + 1]
+    assert len(first) == 1 + height * 2 + 1, len(first)
+    assert first[0][:6] == b"\x0a\xff\xff\xff\xff\xff" and len(first[0]) == 2 + 63
+    screen = {}
+    for p in first[1:-1]:
+        row, offset, pixels = struct.unpack(">HHH", p[1:7])
+        assert p[0] == 0x55 and p[7:9] == b"\x08\x88" and len(p) == 9 + pixels * 3 and pixels <= 497
+        for i in range(pixels):
+            screen[row, offset + i] = p[9 + i * 3:12 + i * 3]
+    assert len(screen) == width * height
+    level = [math.floor(255 * (v / 255 * 50 / 100) + 0.5) for v in range(256)]
+    for (row, x), bgr in screen.items():
+        at = start - 1 + (row * width + x) * 3
+        green, red, blue = body[at:at + 3]
+        assert tuple(bgr) == (level[blue], level[green], level[red]), (row, x)
+    # Dark at the end.
+    last = packets[shown[-2] + 1:shown[-1]]
+    assert not any(any(p[9:]) for p in last if p[0] == 0x55), "the panels stay lit"
+    call("PUT", "/api/settings", {"colorlight": {"interface": ""}})
+
+
 def xlights_and_serial(folder):
     ddp = Ddp()
     fpp_connect(folder, ddp)
     if not WINDOWS:
         serial_ports(ddp)
+        if sys.platform == "linux":
+            colorlight(ddp)
     ddp.sock.close()
 
 

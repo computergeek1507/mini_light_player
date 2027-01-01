@@ -157,7 +157,7 @@ if(UNIX AND NOT APPLE)
 endif()
 
 if(WIN32)
-  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 crypt32 bcrypt)
+  target_link_libraries(${PROJECT_NAME} PRIVATE ws2_32 crypt32 bcrypt iphlpapi)
   # Empty, to match the plain #define in the sources that have their own.
   target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX=)
 endif()

@@ -63,6 +63,7 @@ public:
 
     void LoadOutputs();
     void SetSerialPorts(std::map<std::string, std::string> ports);
+    void SetColorlight(ColorlightSettings const& settings);
     [[nodiscard]] std::vector<std::pair<std::string, std::string>> GetSerialOutputs() const { return m_outputManager->GetSerialOutputs(); }
     [[nodiscard]] std::string GetChannelRanges() const { return m_outputManager->GetChannelRanges(); }
     // The network outputs are the ones FPP Connect sent.
@@ -129,6 +130,7 @@ private:
     std::atomic<int64_t> m_masterZero{ 0 }; // microseconds of the steady clock
     bool m_fppOutputs{ false };
     std::map<std::string, std::string> m_serialPorts;
+    ColorlightSettings m_colorlight;
     uint32_t m_seqMSDuration{0};
     uint32_t m_numberofFrame{0};
 

@@ -16,6 +16,7 @@ A small, headless player for [xLights](https://xlights.org/) `.fseq` sequence fi
 - **Remote Falcon** — viewers can request or vote for sequences from their phones.
 - **Web interface** (`--web`) for uploading sequences and audio, building playlists, scheduling them, and starting or stopping the show from a phone. It is compiled into the binary and needs no internet access.
 - Reads xLights `xlights_networks.xml` and drives **E1.31 (sACN)**, **Art-Net** and **DDP** outputs, splitting a single network row across multiple universes when it needs more than 512 channels.
+- Drives **LED panels** on a Colorlight receiver card from a network port of its own.
 - Plays **musical sequences** (`.fseq` + audio) with the light data locked to the audio playback position, and **animation sequences** (`.fseq` alone) on a steady wall-clock timer.
 - Reads and writes `mini_light_player.json` playlists and day/time schedules, so the player can run unattended and pick up a show automatically at the scheduled time. `scottplayer.json`, the name the original Qt player used, is also recognized for shows that already have one.
 - Can act as an **FPP multisync** master, broadcasting start/sync/stop packets to remote FPP players on the network, or as a **remote** that follows one.
@@ -117,6 +118,18 @@ Serial outputs always come from `xlights_networks.xml`, also next to controllers
 - **Renard** — at the baud rate set in xLights
 
 The port names in that file are those of the computer xLights runs on. Under Settings, choose which adapter `COM7` stands for on this machine. A port too slow for the frame rate skips frames and stays in time with the music.
+
+## Colorlight LED panels
+
+The player can drive LED panels through a Colorlight receiver card (5A-75B, 5A-75E and similar) by itself, without [ddp2colorlight](https://github.com/computergeek1507/ddp2colorlight) or another player in between.
+
+1. Set up the card for your panels with Colorlight's own software, once.
+2. Connect it to a gigabit network port that has nothing else on it. The Raspberry Pi 4 and 5 have one, a Pi 3 and older do not. Use Wi-Fi or a second (USB) network adapter for the web interface and other controllers.
+3. Under Settings, choose that port at *Colorlight LED panels*, then enter the size in pixels and the start channel.
+
+Neither `xlights_networks.xml` nor FPP Connect describes these panels, so the start channel has to be the one the matrix has in xLights. The matrix has to run in rows from the top left. In xLights, export the sequence so that those channels are in it.
+
+On Linux this needs the right to send raw network packets. The installer takes care of that; after an update from an older version, run it again. Otherwise start the player as root or use `sudo setcap cap_net_raw+ep mini_light_player`. On Windows, install [Npcap](https://npcap.com).
 
 ## OLED status screen
 
@@ -264,6 +277,7 @@ An end time earlier than the start time is treated as running past midnight.
 ## Known limitations
 
 - Serial output covers DMX, OpenDMX and Renard; other serial types are skipped. So are KiNet and Twinkly.
+- One Colorlight card (or chain of cards acting as one screen) per player.
 - Audio is mp3, wav, flac, or the AAC sound track of an mp4, m4a or mov file. There is no picture, and other sound in such files (AC-3, Opus, ALAC) does not play.
 - Art-Net broadcast/multicast discovery isn't supported; unicast Art-Net works normally.
 - FPP multisync only sends to the standard multicast group; there's no unicast target list. As a remote it receives both, but does not take FPP commands.
@@ -272,4 +286,4 @@ An end time earlier than the start time is treated as running past midnight.
 
 GPL-3.0 — see [LICENSE](LICENSE).
 
-It has to be the GPL, version 3, as long as it uses [Minimal-Socket](https://github.com/andreacasalino/Minimal-Socket) (GPL 3) and [FAAD2](https://github.com/knik0/faad2) (GPL 2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com. The fseq reader comes from FPP (LGPL 2.1 or later). The other libraries have permissive licences.
+It has to be the GPL, version 3, as long as it uses [Minimal-Socket](https://github.com/andreacasalino/Minimal-Socket) (GPL 3) and [FAAD2](https://github.com/knik0/faad2) (GPL 2 or later). Code from FAAD2 is copyright (c) Nero AG, www.nero.com. The fseq reader comes from FPP (LGPL 2.1 or later), the Colorlight output from ddp2colorlight (MIT). The other libraries have permissive licences.

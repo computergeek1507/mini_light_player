@@ -81,7 +81,7 @@ main.wrap { padding-top: 1.25rem; }
 .sheet .playing { box-shadow: inset 5px 0 var(--amber); }
 .missing { color: var(--stop); }
 .sheet label { min-width: 0; max-width: 100%; }
-.wide { flex: 1 1 100%; } .wide form { margin-bottom: 1rem; } details { margin-bottom: 1rem; } summary { cursor: pointer; padding: .5rem 0; } details .field { margin-bottom: .25rem; }
+.wide { flex: 1 1 100%; } .panel-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0 1rem; } .wide form { margin-bottom: 1rem; } details { margin-bottom: 1rem; } summary { cursor: pointer; padding: .5rem 0; } details .field { margin-bottom: .25rem; }
 .off { opacity: .6; }
 
 .split { display: grid; gap: 1.25rem; }
@@ -92,7 +92,7 @@ main.wrap { padding-top: 1.25rem; }
 
 label.field { display: block; margin-bottom: 1rem; font-weight: 500; }
 .field input, .field select, .field-in { display: block; width: 100%; margin-top: .25rem; }
-input[type=text], input[type=password], input[type=time], input[type=date], input[type=search], select { min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid var(--soft); border-radius: .35rem; background: var(--card); max-width: 100%; }
+input[type=text], input[type=number], input[type=password], input[type=time], input[type=date], input[type=search], select { min-height: 2.75rem; padding: .4rem .6rem; border: 1px solid var(--soft); border-radius: .35rem; background: var(--card); max-width: 100%; }
 input[type=checkbox] { width: 1.25rem; height: 1.25rem; accent-color: var(--spruce); flex: none; margin: 0; }
 input[type=range] { accent-color: var(--amber); }
 .check { display: flex; gap: .6rem; align-items: center; min-height: 2.75rem; cursor: pointer; }
@@ -648,6 +648,33 @@ function serialLine(output, s, save) {
     h('p', { class: 'small ' + (known ? 'soft' : 'missing') }, known ? 'The serial port this output uses here.'
       : s.serialDevices.length ? 'That port is not on this machine. Choose the adapter to use instead.' : 'That port is not on this machine. Plug in the adapter, then choose it here.')), pick);
 }
+function colorlightLine(s, save) {
+  const c = s.colorlight;
+  const ports = [...c.ports];
+  if (c.interface && !ports.some(p => p.name === c.interface)) ports.push({ name: c.interface, detail: 'not found' });
+  const pick = h('select', { 'aria-label': 'Network port of the Colorlight card', onchange: async () => {
+    if (await save({ colorlight: { interface: pick.value } }, status?.playing ? 'Saved. Used from the next song.' : 'Saved')) { await poll(); render(); }
+  } }, h('option', { value: '' }, 'None'), ports.map(p => h('option', { value: p.name }, p.name.includes('{') ? p.detail || p.name : p.name + (p.detail ? ` (${p.detail})` : ''))));
+  pick.value = c.interface;
+  const speed = parseInt(ports.find(p => p.name === c.interface)?.detail);
+  const problem = c.error || (speed < 1000 ? 'The card needs a gigabit port, and this one runs slower.' : '');
+  const number = (label, value, more) => h('label', { class: 'field' }, label, h('input', { type: 'number', required: true, value, ...more }));
+  const width = number('Width in pixels', c.width, { min: 1, max: 4096 }), height = number('Height in pixels', c.height, { min: 1, max: 4096 });
+  const start = number('Start channel', c.startChannel, { min: 1 }), bright = number('Brightness %', c.brightness, { min: 0, max: 100 });
+  const gamma = number('Gamma', c.gamma, { min: 0.1, max: 5, step: 0.1 });
+  const order = h('select', {}, ['RGB', 'RBG', 'GRB', 'GBR', 'BRG', 'BGR'].map(o => h('option', { value: o }, o)));
+  order.value = c.order;
+  const of = field => +field.querySelector('input').value;
+  return h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Colorlight LED panels'),
+      h('p', { class: 'small ' + (problem ? 'missing' : 'soft') }, problem || 'The network port a Colorlight receiver card is plugged into. Use one that has nothing else on it.')),
+    pick,
+    c.interface && h('div', { class: 'wide' }, h('form', { onsubmit: async e => { e.preventDefault();
+        if (await save({ colorlight: { width: of(width), height: of(height), startChannel: of(start), order: order.value, brightness: of(bright), gamma: of(gamma) } },
+          status?.playing ? 'Saved. Used from the next song.' : 'Panels saved')) { await poll(); render(); } } },
+      h('div', { class: 'panel-fields' }, width, height, start, h('label', { class: 'field' }, 'Color order', order), bright, gamma),
+      h('p', { class: 'soft small' }, `Uses channels ${c.startChannel.toLocaleString()} to ${(c.startChannel + c.width * c.height * 3 - 1).toLocaleString()}. Rows from the top, each from the left. How the panels are wired is set on the card with Colorlight's own software.`),
+      h('button', { class: 'btn' }, 'Save panels'))));
+}
 function oledLine(s, save) {
   const change = async part => { if (await save({ oled: { ...s.oled, ...part } }, 'Screen saved')) setTimeout(() => { if (view() === 'settings') render(); }, 700); };
   const pick = (label, options, value, key) => {
@@ -685,6 +712,7 @@ function viewSettings() {
         button(s.clockSynchronised ? 'Use time zone of this device' : 'Set clock from this device', async () => { if (await setClock()) render(); })),
       !s.follow && remoteLine(s, save),
       s.serialOutputs.map(port => serialLine(port, s, save)),
+      colorlightLine(s, save),
       s.oledSupported && oledLine(s, save),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Show folder'), h('p', { class: 'soft small' }, `${s.showFolder}, ${bytes(s.freeBytes)} free`))),
       h('div', { class: 'line' }, h('div', { class: 'what' }, h('h3', {}, 'Version'), h('p', { class: 'soft small' }, status?.version || '')))));

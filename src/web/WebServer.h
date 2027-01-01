@@ -6,6 +6,7 @@
 #include "MultisyncFollower.h"
 #include "NetworkConfig.h"
 
+#include "../outputs/ColorlightOutput.h"
 #include "../oled/OledDisplay.h"
 #include "../remote/RemoteFalcon.h"
 
@@ -40,6 +41,7 @@ struct PlayerSettings
     // Port in the controller setup -> port on this machine.
     std::map<std::string, std::string> SerialPorts;
 
+    ColorlightSettings Colorlight;
     OledSettings Oled;
     RemoteFalconSettings Remote;
 
@@ -93,6 +95,7 @@ private:
     [[nodiscard]] nlohmann::json Status() const;
     [[nodiscard]] nlohmann::json FppSystemInfo() const;
     [[nodiscard]] nlohmann::json SerialStatus() const;
+    [[nodiscard]] nlohmann::json ColorlightStatus() const;
     [[nodiscard]] std::string SaveShow();
 
     SequencePlayer& m_player;
